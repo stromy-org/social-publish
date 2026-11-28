@@ -6,7 +6,7 @@ deviations:
       LINKEDIN_PUBLISH_TEST_DSN and all 492 assertions, including the required
       49-case durable floor. The template has no service/DSN seam. All
       v0.8.13 release credential and version/ancestry guards are adopted.
-    owner: stromy-org/social-publish
+    owner: stromy-org/linkedin-publish
     review_by: 2027-04-01
   - path: .github/workflows/ci.yml
     reason: >-
@@ -14,5 +14,5 @@ deviations:
       assertions, including multiprocess CAS, rollback and column-level grants.
       The generated template has no service/DSN seam; the required 154/289/49
       owner floors and locked setup execute once without losing the durable tier.
-    owner: stromy-org/social-publish
+    owner: stromy-org/linkedin-publish
     review_by: 2027-04-01
