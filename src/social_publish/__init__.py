@@ -1,9 +1,9 @@
 """Platform-neutral, approval-gated social publishing — the canonical namespace.
 
-`social_publish` is the canonical import namespace of this distribution
-(ORG-PLAN-652 C5a). The distribution is still `linkedin-publish`, and every
-public `linkedin_publish` import keeps working unchanged; C5b renames the
-distribution after the Meta house canary.
+`social_publish` is the canonical import namespace of the `social-publish`
+distribution (ORG-PLAN-652 C5a; the distribution was renamed from
+`linkedin-publish` in C5b, v0.12.0). Every public `linkedin_publish` import and
+the `linkedin-publish` command keep working unchanged.
 
 **The core** owns what is the same on every platform: the immutable intent and
 its digest (`canonical`), the scoped approval and its trusted import
@@ -98,7 +98,7 @@ from .rights import normalize_rights_evidence, require_rights, rights_evidence_o
 from .states import NEVER_FRESH, TRANSITIONS, SocialState
 from .tokens import MetaTokenEvidence, inspect_meta_token, meta_token_status, parse_debug_token
 
-__version__ = "0.11.0"
+__version__ = "0.12.0"
 
 __all__ = [
     "C3_HANDOVER_VERSION",

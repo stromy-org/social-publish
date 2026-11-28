@@ -3,8 +3,8 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "linkedin-publish"
-version = "0.11.0"
+name = "social-publish"
+version = "0.12.0"
 description = "Official LinkedIn and Meta organic publishing through a durable, approval-gated publication service"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -33,7 +33,7 @@ azure = [
 meta = [
     "cryptography>=42",
 ]
-all = ["linkedin-publish[postgres,azure,meta]"]
+all = ["social-publish[postgres,azure,meta]"]
 
 # PEP 735 dependency-groups — installed by default with `uv sync` (no --extra needed).
 [dependency-groups]
@@ -46,6 +46,9 @@ dev = [
 
 
 [project.scripts]
+# `social-publish` is the canonical command (ORG-PLAN-652 C5b). `linkedin-publish`
+# is the compatibility alias for existing runbooks and callers: the same program.
+social-publish = "social_publish.cli:main"
 linkedin-publish = "linkedin_publish.cli:main"
 
 

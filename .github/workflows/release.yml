@@ -7,7 +7,8 @@
 #      Nobody types a tag, ever. This workflow derives it from `pyproject.toml`.
 #
 # Consumers depend on a specific tag via:
-#   "<pkg> @ git+https://github.com/stromy-org/linkedin-publish.git@vX.Y.Z"
+#   "social-publish @ git+https://github.com/stromy-org/social-publish.git@vX.Y.Z"
+#   (tags up to v0.11.0 ship the distribution under its old name, linkedin-publish)
 # so a tag IS the shipped artifact: once a consumer has resolved one it cannot be
 # walked back.
 #

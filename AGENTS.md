@@ -1,6 +1,7 @@
 # AGENTS.md
 
-Self-contained instructions for Codex and other AI agents working on linkedin-publish.
+Self-contained instructions for Codex and other AI agents working on social-publish
+(formerly linkedin-publish; renamed in ORG-PLAN-652 C5b).
 
 > **AGENTS.md is the canonical instruction file** for this repo (cross-vendor standard).
 > `CLAUDE.md` and `.github/copilot-instructions.md` are generated from this file by
@@ -26,20 +27,31 @@ This repository belongs to the stromy-org fleet. These rules apply here whicheve
 
 ## Project Overview
 
-Official-API LinkedIn publishing for Stromy: a small HTTP client, and a durable,
-approval-gated publication ledger on top of it. Built for ORG-PLAN-285 (the
-LinkedIn presence & publishing rail).
+Official-API organic social publishing for Stromy: small provider transports, and
+a durable, approval-gated publication ledger on top of them. Built for
+ORG-PLAN-285 (the LinkedIn presence & publishing rail) and generalised to Meta
+(Facebook Page, Instagram professional) by ORG-PLAN-652 C5a.
+
+**Names.** The distribution, the repository and the canonical CLI are
+`social-publish`; the canonical import namespace is `social_publish`. Everything
+LinkedIn callers used before the rename keeps working and is tested: the
+`linkedin_publish` imports, the `linkedin-publish` CLI command, the
+`LINKEDIN_PUBLISH_*` settings, the `linkedin_publish` database schema and its
+role names. The old distribution name lives on in the historical tags
+(v0.1.0 to v0.11.0). Retire a compatibility path only in a separately
+announced breaking release, after consumer evidence supports it.
 
 **Client-neutral, by construction and by rule.** This library never reads
 `client-data`, resolves a `client_slug`, parses an Entra claim, or imports
 anything that knows what a brand is. It takes resolved data and opaque trusted
 subjects. Brand knowledge belongs in the L3 skills, client context in the plugin
-layer, and credential resolution in the hosted MCP (`linkedin-mcp`). A PR that
-adds a `client_slug` argument to any signature here is in the wrong repo.
+layer, and credential resolution in the hosted consumers (`linkedin-mcp`, the
+Stromy ticks). A PR that adds a `client_slug` argument to any signature here is
+in the wrong repo.
 
-**Nothing is commissioned.** Every binding defaults to `publish_enabled=false`
-with every capability `unknown`. The library has never been run against LinkedIn.
-Capabilities are enabled from recorded canary receipts (plan C1), not from code.
+**Nothing is commissioned by code.** Every binding defaults to
+`publish_enabled=false` with every capability `unknown`. Capabilities are
+enabled only from recorded commissioning receipts of their own shape.
 
 ## Commands
 
@@ -48,32 +60,54 @@ uv sync
 uv sync --extra all              # All optional extras
 uv run pytest -v
 uv run ruff check src/
-uv run pyright src/linkedin_publish/
-uv run linkedin-publish --help
+uv run pyright src/linkedin_publish src/social_publish
+uv run social-publish --help     # canonical
+uv run linkedin-publish --help   # compatibility alias, same program
 ```
 
 
 ## Architecture
 
-Two layers. The transport is usable alone — no database — which is what makes it
-testable against wire fixtures with no credential. Every *hosted* publishing path
-nonetheless goes through the service, because only the durable ledger can promise
-a post is not sent twice.
+Two packages in one wheel. `social_publish` is the platform-neutral core and
+the Meta adapter; `linkedin_publish` is the LinkedIn adapter, the operator CLI,
+the Postgres store and the migrations, and it re-exports the shared core so its
+public API is unchanged.
 
 ```
-models · urns · errors          the contracts and the failure taxonomy
-auth · media · limits           credentials, bytes, budgets
-adapters/{ugc,rest}             two complete, independent transports
-client                          adapter selection, capability checks, quota
-store · service                 the ledger and its state machine
-postgres · migrations/          the durable implementation (`postgres` extra)
-manifest                        publish manifest v1 + the canonical digest
+social_publish
+  canonical · errors · states     the one canonical encoding, failure taxonomy, state table
+  approval · rights               scoped approval, trusted C3 import (Ed25519), rights evidence
+  model · ledger · dispatch       platform-neutral intent, receipts, the dispatch service
+  commissioning · bindings ·      Meta canary grant, bindings, token-expiry evidence
+    tokens
+  adapters/{meta,linkedin}        provider adapters behind one adapter contract
+  postgres                        the Meta tables over the shared schema
+  linkedin                        re-export of the supported LinkedIn API
+
+linkedin_publish
+  models · urns · errors          the LinkedIn contracts
+  auth · media · limits           credentials, bytes, budgets
+  adapters/{ugc,rest}             two complete, independent LinkedIn transports
+  client · cma                    adapter selection, capability checks, quota; CMA (disabled)
+  store · service                 the LinkedIn ledger and its state machine
+  postgres · migrations/          the durable implementation (`postgres` extra)
+  manifest                        publish manifest v1 + the canonical digest
+  cli                             the operator CLI (`social-publish` / `linkedin-publish`)
 ```
 
-Dependency direction is strictly downward in that list. `adapters/` never imports
-`service`; `store` never imports `client`.
+Dependency direction is strictly downward inside each package. Transports never
+import a service; a store never imports a client. The core never sends through
+another adapter after an uncertain response, and never silently downgrades a
+format.
 
-### Invariants — do not relax without re-reading ORG-PLAN-285
+**Database roles.** One schema, `linkedin_publish`, migrated only by the admin
+group with `db migrate` (0001 to 0008). `linkedin_publish_runtime` is the job
+role; `linkedin_publish_writer` the operator role that alone records approvals;
+`linkedin_publish_commissioner` (0006) is limited to the commissioning send
+transitions, `consumed_at` and quota. None of these names change with the
+distribution rename.
+
+### Invariants — do not relax without re-reading ORG-PLAN-285 and ORG-PLAN-652
 
 1. **The guarantee is "no automatic replay after an ambiguous send"**, not
    exactly-once. Exactly-once across an external API and a database is not
@@ -97,12 +131,16 @@ Dependency direction is strictly downward in that list. `adapters/` never import
 9. **The runtime database role cannot create an approval or rewrite an approved
    payload.** That is enforced by column-level GRANTs in `migrations/0002`, and
    tested by connecting *as that role* — not by a Python guard.
-10. **No database transaction spans a LinkedIn request.**
+10. **No database transaction spans a provider request** (LinkedIn or Meta).
 
 ## Public API
 
-Exported from `linkedin_publish/__init__.py`; see `__all__` there. The two entry
-points are `LinkedInClient` (transport) and `PublicationService` (durable).
+Canonical: `social_publish/__init__.py` (`__all__`), entry points
+`DispatchService` and the adapters. LinkedIn compatibility:
+`linkedin_publish/__init__.py` (`__all__`), entry points `LinkedInClient`
+(transport) and `PublicationService` (durable); `social_publish.linkedin`
+re-exports the same objects. `tests/contract/test_distribution.py` pins the
+distribution name, both CLI commands and the packaged migrations.
 
 ## Development Patterns
 
@@ -134,7 +172,7 @@ refused after posting" look identical from a return value.
 multi-process compare-and-set, transactional rollback of partial quota
 reservations, and role permissions, none of which an in-memory store can prove.
 
-**Never write a test that performs a real LinkedIn request.** CI makes zero.
+**Never write a test that performs a real LinkedIn or Meta request.** CI makes zero.
 
 
 ## Agent-md rendering
