@@ -2,7 +2,7 @@
 version: 1
 suites:
   - id: unit
-    owner: stromy-org/linkedin-publish
+    owner: stromy-org/social-publish
     tier: deterministic
     surface: pr
     paths: ["tests/unit/**"]
@@ -11,7 +11,7 @@ suites:
     minimum_executed: 154
     execution_step: tests
   - id: contract
-    owner: stromy-org/linkedin-publish
+    owner: stromy-org/social-publish
     tier: integration
     surface: pr
     paths: ["tests/contract/**"]
@@ -20,7 +20,7 @@ suites:
     minimum_executed: 368
     execution_step: contract
   - id: postgres
-    owner: stromy-org/linkedin-publish
+    owner: stromy-org/social-publish
     tier: integration
     surface: pr
     paths: ["tests/integration/**"]
