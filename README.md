@@ -1,4 +1,4 @@
-# LinkedIn Publish (`social_publish`)
+# social-publish (`social_publish`)
 
 Official-API LinkedIn and Meta organic publishing for Stromy: small HTTP
 clients, and a durable, approval-gated publication ledger on top of them.
@@ -14,14 +14,44 @@ Postgres; no capability is commissioned.** Every binding ships `publish_enabled=
 `unknown`, so this library refuses to publish until a recorded canary receipt
 says otherwise. It has never been run against LinkedIn.
 
-## `social_publish`: the platform-neutral core (v0.8.0)
+## Names (v0.12.0, ORG-PLAN-652 C5b)
 
-Since v0.8.0 the wheel carries a second, **canonical** import namespace,
-`social_publish` (ORG-PLAN-652 C5a). The distribution is still
-`linkedin-publish`, and every public `linkedin_publish` import, CLI command,
-serialized LinkedIn payload and digest is unchanged — the v0.7.0 digests are
-pinned in `tests/unit/test_social_compat.py`. The rename of the distribution is
-a later, separate release (C5b).
+The repository, the distribution and the canonical CLI are **`social-publish`**;
+the canonical import namespace is **`social_publish`**. Until v0.11.0 this was
+`stromy-org/linkedin-publish`, distribution `linkedin-publish`. GitHub redirects
+the old repository URL, and the historical tags v0.1.0 to v0.11.0 keep the old
+distribution name in their own `pyproject.toml`.
+
+What stays the same, tested in `tests/contract/test_distribution.py` and
+`tests/unit/test_social_compat.py`:
+
+- every public `linkedin_publish` import (the LinkedIn API, the Postgres store,
+  the migrations);
+- the `linkedin-publish` command, an alias of `social-publish` (one program);
+- the `LINKEDIN_PUBLISH_*` settings, the `linkedin_publish` database schema, its
+  migration versions and its role names;
+- every serialized LinkedIn payload and digest (the v0.7.0 bytes).
+
+A consumer migrates by changing the requirement name, the source URL and the tag
+together, then relocking:
+
+```toml
+# before
+"linkedin-publish[postgres,azure]"
+linkedin-publish = { git = "https://github.com/stromy-org/linkedin-publish.git", tag = "v0.11.0" }
+# after
+"social-publish[postgres,azure]"
+social-publish = { git = "https://github.com/stromy-org/social-publish.git", tag = "v0.12.0" }
+```
+
+Never depend on both names: both wheels ship the `linkedin_publish` package, so
+an environment must resolve exactly one of them.
+
+## `social_publish`: the platform-neutral core (since v0.8.0)
+
+Since v0.8.0 the wheel carries the **canonical** import namespace
+`social_publish` (ORG-PLAN-652 C5a), beside the unchanged `linkedin_publish`
+API.
 
 | The core owns | An adapter owns |
 |---|---|
@@ -69,11 +99,11 @@ and is not claimed. What is guaranteed:
 A timeout, a crash, a 5xx or a missing receipt leaves the record `unknown`, and
 nothing automated moves it from there. Not a retry, not the next tick, not a new
 process, not a token rotation, not a re-import. A human reconciles it against the
-actual post, with `linkedin-publish publication reconcile --publication <id>
+actual post, with `social-publish publication reconcile --publication <id>
 --actor <you> (--post-urn <urn> | --failure-reason "<what you found>")`.
 
 A `published` post that its owner later deletes on LinkedIn is recorded with
-`linkedin-publish publication record-removed --publication <id> --actor <you>
+`social-publish publication record-removed --publication <id> --actor <you>
 --reason "<how you know>"` (migration 0008). Ledger only, never a provider call:
 the row becomes the terminal `removed`, its receipt stays, who/when/why is a
 `removed_externally` event, and the post no longer counts as `account enable
@@ -160,7 +190,7 @@ deployment whose app has the CMA product approved.
 ## Offline check
 
 ```bash
-uv run linkedin-publish manifest validate tests/fixtures/publish-manifest.valid.json
+uv run social-publish manifest validate tests/fixtures/publish-manifest.valid.json
 ```
 
 Prints validity and the canonical digest. Reads no credential, opens no database,
@@ -177,17 +207,17 @@ argument, so it never reaches shell history.
 ```bash
 # 1. Probe the freshly minted token: active? which scopes? which app? whose account?
 #    Prints the app-scoped author URN and the MEASURED expiry. Writes nothing.
-uv run linkedin-publish account inspect
+uv run social-publish account inspect
 
 # 2. Register the binding under the writer role. Created DISABLED; enables nothing.
 #    --credential-ref is where the secret lives (e.g. a Key Vault secret name), never the value.
-uv run linkedin-publish account register \
+uv run social-publish account register \
   --account-id william-personal --subject-id <operator Entra object id> \
   --app-id <App A client id> --author-urn urn:li:person:<sub from step 1> \
   --credential-ref <secret name> --credential-version <secret version> --dsn "$WRITER_DSN"
 
 # 3. Re-inspect against the binding and store the measured scopes + expiry on it.
-uv run linkedin-publish account inspect --binding <id> --dsn "$WRITER_DSN" --record
+uv run social-publish account inspect --binding <id> --dsn "$WRITER_DSN" --record
 ```
 
 `inspect` exits `0` healthy (or a clean probe), `1` known bad — inactive, wrong
@@ -210,13 +240,13 @@ enables text and nothing else (ORG-PLAN-285 C1 steps 7 and 8).
 # 4. Store the post as an UNAPPROVED pending publication. The CLI twin of the
 #    hosted `import_manifest` tool: same digest-derived publication id, same key.
 #    Re-importing identical bytes is a no-op; a changed payload is refused.
-uv run linkedin-publish manifest import canary.json --binding <id> --dsn "$WRITER_DSN"
+uv run social-publish manifest import canary.json --binding <id> --dsn "$WRITER_DSN"
 
 # 5. Approve the exact stored bytes (shows them, asks; there is no auto-yes),
 #    then write the one-shot grant for that single send.
-uv run linkedin-publish approval record --publication <pub id> --digest <digest> \
+uv run social-publish approval record --publication <pub id> --digest <digest> \
   --binding <id> --actor <you> --dsn "$WRITER_DSN"
-uv run linkedin-publish account commission --publication <pub id> --digest <digest> \
+uv run social-publish account commission --publication <pub id> --digest <digest> \
   --binding <id> --capability text --actor <you> --dsn "$WRITER_DSN"
 
 # 6. Send that ONE publication, as the same --actor, with the measured credential
@@ -226,13 +256,13 @@ uv run linkedin-publish account commission --publication <pub id> --digest <dige
 #    The DSN's role is linkedin_publish_commissioner (migration 0006): it runs the
 #    send transitions, spends the grant and the quota, and nothing else. The
 #    writer role alone cannot send; the runtime role can no longer spend a grant.
-uv run linkedin-publish publish due --binding <id> --publication <pub id> --actor <you> --dsn "$LEDGER_DSN"
+uv run social-publish publish due --binding <id> --publication <pub id> --actor <you> --dsn "$LEDGER_DSN"
 
 # 7. Enable from the receipt: refused unless <pub id> is `published` on this
 #    binding, of exactly this capability's shape, and the credential is measured
 #    healthy. Shows before -> after, then asks. Sets the capability `enabled`
 #    with the publication as evidence, and turns publishing on.
-uv run linkedin-publish account enable --binding <id> --capability text --evidence <pub id> --dsn "$WRITER_DSN"
+uv run social-publish account enable --binding <id> --capability text --evidence <pub id> --dsn "$WRITER_DSN"
 ```
 
 ### The Meta canary (v0.9.0)
@@ -251,13 +281,13 @@ a pre-flight, a confirmation and `--dry-run`; every refusal is named.
 # Token evidence from Graph debug_token: a measured expiry, or explicit
 # no-expiry evidence (`expires_at: 0` on a valid token of the binding's app).
 # META_ACCESS_TOKEN / META_CREDENTIAL_VERSION come from the environment only.
-uv run linkedin-publish meta inspect --binding <id> --record --dsn "$WRITER_DSN"
-uv run linkedin-publish meta status --binding <id> --dsn "$READER_DSN"
-uv run linkedin-publish meta commission --publication <pub id> --digest <digest> --binding <id> \
+uv run social-publish meta inspect --binding <id> --record --dsn "$WRITER_DSN"
+uv run social-publish meta status --binding <id> --dsn "$READER_DSN"
+uv run social-publish meta commission --publication <pub id> --digest <digest> --binding <id> \
     --operation schedule_post --format text --actor <operator> --dsn "$WRITER_DSN"
-uv run linkedin-publish meta publish-due --binding <id> --publication <pub id> --actor <operator> \
+uv run social-publish meta publish-due --binding <id> --publication <pub id> --actor <operator> \
     --dsn "$COMMISSIONER_DSN"
-uv run linkedin-publish meta enable --binding <id> --operation schedule_post --format text \
+uv run social-publish meta enable --binding <id> --operation schedule_post --format text \
     --evidence <pub id> --dsn "$WRITER_DSN"
 ```
 
@@ -274,15 +304,15 @@ signed-URL issuer. A C3 operation is handed over with
 # Registers DISABLED with every capability unknown: configuration, not permission.
 # Refuses a non-Meta platform, a non-numeric account id, a duplicate id or account.
 # No token on the command line; --credential-ref is a Key Vault secret NAME.
-uv run linkedin-publish meta register --binding <id> --account-id <logical> --platform facebook_page \
+uv run social-publish meta register --binding <id> --account-id <logical> --platform facebook_page \
     --native-account-id <page id> --app-id <app id> --subject-id <subject> \
     --credential-ref <kv secret name> --credential-version <kv secret version> --dsn "$WRITER_DSN" [--dry-run]
 # Moves to a new credential version, clears the measurement, turns publishing off and
 # holds the binding (no grant is honoured). Then measure the NEW secret and re-enable.
-uv run linkedin-publish meta rotate --binding <id> --credential-ref <name> --credential-version <new> \
+uv run social-publish meta rotate --binding <id> --credential-ref <name> --credential-version <new> \
     --dsn "$WRITER_DSN" [--dry-run]
-META_CREDENTIAL_VERSION=<new> uv run linkedin-publish meta inspect --binding <id> --record --dsn "$WRITER_DSN"
-uv run linkedin-publish meta reenable --binding <id> --dsn "$WRITER_DSN" [--dry-run]
+META_CREDENTIAL_VERSION=<new> uv run social-publish meta inspect --binding <id> --record --dsn "$WRITER_DSN"
+uv run social-publish meta reenable --binding <id> --dsn "$WRITER_DSN" [--dry-run]
 ```
 
 No migration: the writer's existing UPDATE covers the rotation columns. A C3
@@ -301,18 +331,18 @@ approvals and its ledger; only the credential version moves. Needs migration
 ```bash
 # 1. Move the binding to the new secret version. DISABLES publishing in the same
 #    write and clears the stored measurement and the health cache.
-uv run linkedin-publish account rotate --binding <id> \
+uv run social-publish account rotate --binding <id> \
   --credential-ref <where the new secret lives> --credential-version <new version> --dsn "$WRITER_DSN"
 
 # 2. With the NEW secret in the environment, measure and record it.
-uv run linkedin-publish account inspect --binding <id> --dsn "$WRITER_DSN" --record
+uv run social-publish account inspect --binding <id> --dsn "$WRITER_DSN" --record
 
 # 3. Restore publishing — refused unless the binding was enabled before the
 #    rotation and step 2 measured the new version healthy after it.
-uv run linkedin-publish account reenable --binding <id> --dsn "$WRITER_DSN"
+uv run social-publish account reenable --binding <id> --dsn "$WRITER_DSN"
 
 # Any time, no credential and no request: stored expiry, verdict, <=14-day warning.
-uv run linkedin-publish account status --binding <id> --dsn "$READER_DSN"
+uv run social-publish account status --binding <id> --dsn "$READER_DSN"
 ```
 
 Published and `unknown` publications are never reset by a rotation; pending
@@ -355,8 +385,8 @@ shim or in `workflow-runtime-core`, whose tables answer "did this run happen",
 which cannot survive an accepted POST followed by a crash.
 
 ```bash
-uv run linkedin-publish db plan                  # what this build ships
-uv run linkedin-publish db migrate --dsn ...     # under the migration identity
+uv run social-publish db plan                  # what this build ships
+uv run social-publish db migrate --dsn ...     # under the migration identity
 ```
 
 The ledger needs nothing but Postgres, so it runs on any server — Azure, AWS RDS,

@@ -295,7 +295,7 @@ def _days_remaining(observation: TokenObservation) -> int | None:
     help="With --pg-auth entra: the managed identity to take the token as, when the host has several.",
 )
 def main(pg_auth: str, pg_identity_client_id: str | None) -> None:
-    """Official LinkedIn publishing client and durable publication service.
+    """Official LinkedIn and Meta organic publishing, and the durable publication service.
 
     Read by every command that opens the ledger, through the click context.
     """
