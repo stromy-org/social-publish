@@ -8,7 +8,7 @@ import httpx
 import pytest
 
 from linkedin_publish import ArticleDraft, DocumentDraft, ImageDraft, MediaRef, PostDraft
-from linkedin_publish.errors import PublishOutcomeUnknown
+from linkedin_publish.errors import AuthorForbidden, ProviderRejected, PublishOutcomeUnknown
 from linkedin_publish.version import LINKEDIN_VERSION
 from tests.conftest import NOW, PDF_SHA, PERSON, PNG_SHA, FakeAssetReader, binding, make_client
 
@@ -18,6 +18,45 @@ SIGNED_UPLOAD = "https://upload.linkedin.test/rest/put?sig=abc"
 POST_URN = "urn:li:share:7200000000000000000"
 
 REST_BINDING = dict(adapter="rest_posts")
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "failure"),
+    [(403, {}, AuthorForbidden), (200, {"value": {"image": "urn:li:image:X"}}, ProviderRejected)],
+)
+async def test_failed_image_initialization_stops_before_upload_or_create(credentials, reader, status, body, failure):
+    client, log = make_client(lambda _: httpx.Response(status, json=body))
+    try:
+        with pytest.raises(failure):
+            await client.publish(
+                binding(capabilities=("text", "image"), **REST_BINDING),
+                credentials,
+                PostDraft(author_urn=PERSON, commentary="Chart", media=ImageDraft(asset=MediaRef(sha256=PNG_SHA))),
+                publication_id="p1",
+                reader=reader,
+                subject_id="subject-1",
+            )
+        assert log.paths() == ["/rest/images"]
+    finally:
+        await client.aclose()
+
+
+async def test_untitled_article_and_create_refusal(credentials):
+    client, log = make_client(lambda _: httpx.Response(403))
+    draft = PostDraft(
+        author_urn=PERSON,
+        commentary="Reference",
+        media=ArticleDraft(url="https://example.org/article"),
+    )
+    try:
+        with pytest.raises(AuthorForbidden):
+            await client.publish(
+                binding(capabilities=("text", "article"), **REST_BINDING), credentials, draft, publication_id="p1"
+            )
+        assert log.paths() == ["/rest/posts"]
+        assert json.loads(log.last().body)["content"]["article"] == {"source": "https://example.org/article"}
+    finally:
+        await client.aclose()
 
 
 def created(request: httpx.Request) -> httpx.Response:
