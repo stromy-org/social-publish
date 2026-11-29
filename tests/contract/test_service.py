@@ -386,6 +386,7 @@ async def test_accepted_then_lost_is_unknown_with_exactly_one_remote_acceptance(
         )
         result = await fresh.publish_due(bound, campaign_id="camp-1", now=NOW, dry_run=False)
         assert result.published == 0
+        assert result.unknown == 1 and result.outcome == "partial"
 
     assert len(accepted.calls) == 1, "the post was sent more than once"
     await client.aclose()

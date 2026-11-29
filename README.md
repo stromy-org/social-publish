@@ -109,6 +109,19 @@ the row becomes the terminal `removed`, its receipt stays, who/when/why is a
 `removed_externally` event, and the post no longer counts as `account enable
 --evidence`.
 
+### Intentional reposts
+
+On ledger migration 0009, separate approvals for the same content on the same platform account need an additional repost confirmation. The comparison includes the exact text, ordered media, links and visible post settings. A different time or campaign still matches. A different destination account has its own history. Existing published, removed, scheduled and uncertain posts are included when the database upgrades.
+
+Use the writer identity to inspect held copies and confirm one reviewed publication. The second command asks for confirmation and records the actor. The usual approval, capability and expiry checks still govern delivery.
+
+```sh
+social-publish approval reposts --binding <binding>
+social-publish approval confirm-repost --binding <binding> --publication <copy-id> --digest <copy-digest> --original <original-id> --actor <you>
+```
+
+The ledger can compare publications it owns or has imported. A post made independently in a platform's own app is outside that history.
+
 ## Install
 
 ```bash

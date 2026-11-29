@@ -78,7 +78,11 @@ async def test_a_populated_0006_ledger_upgrades_and_both_readers_still_read_it(p
         with pytest.raises(StoreConflict, match=META):  # and nothing writes evidence below 0007
             await PostgresSocialBindingStore(db).record_token_evidence("bind-fb", evidence())
 
-        assert await pg.apply_migrations(target, applied_by="pytest") == [META, "0008_publication_removed"]
+        assert await pg.apply_migrations(target, applied_by="pytest") == [
+            META,
+            "0008_publication_removed",
+            "0009_repost_confirmation",
+        ]
 
         await assert_linkedin_intact(db, before)  # the LinkedIn reader, unchanged
         upgraded = await PostgresSocialBindingStore(db).get("bind-fb")
@@ -123,7 +127,11 @@ async def test_a_failed_0007_rolls_back_whole_and_a_retry_applies(pool, monkeypa
         assert granted is False  # the grant rolled back with the rest
 
         monkeypatch.setattr(pg, "migration_files", lambda: real)
-        assert await pg.apply_migrations(target, applied_by="pytest") == [META, "0008_publication_removed"]
+        assert await pg.apply_migrations(target, applied_by="pytest") == [
+            META,
+            "0008_publication_removed",
+            "0009_repost_confirmation",
+        ]
         assert await db.fetchval(
             "SELECT has_column_privilege('linkedin_publish_commissioner', 'linkedin_publish.publications', "
             "'container_id', 'UPDATE')"

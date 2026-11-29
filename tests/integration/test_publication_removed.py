@@ -36,7 +36,7 @@ async def test_0008_ships_after_0007_and_a_populated_0007_ledger_upgrades(pool, 
     from linkedin_publish import postgres as pg
 
     shipped = {p.stem: hashlib.sha256(p.read_bytes()).hexdigest() for p in pg.migration_files()}
-    assert max(shipped) == REMOVED
+    assert REMOVED in shipped
     async with scratch(pool, monkeypatch, upto=META) as (target, db):
         binding = "bind_mbogl7_D8GJm"
         await populate_linkedin(db)
@@ -45,7 +45,7 @@ async def test_0008_ships_after_0007_and_a_populated_0007_ledger_upgrades(pool, 
         )
         with pytest.raises(asyncpg.exceptions.CheckViolationError):  # 0007 has no `removed`
             await db.execute("UPDATE linkedin_publish.publications SET state='removed' WHERE publication_id='pub-live'")
-        assert await pg.apply_migrations(target, applied_by="pytest") == [REMOVED]
+        assert await pg.apply_migrations(target, applied_by="pytest") == [REMOVED, "0009_repost_confirmation"]
         assert await pg.apply_migrations(target, applied_by="pytest") == []  # idempotent
         await db.execute("UPDATE linkedin_publish.publications SET state='removed' WHERE publication_id='pub-live'")
         row = await db.fetchrow(

@@ -1166,6 +1166,61 @@ def approval() -> None:
     """Record and revoke approvals. There is no auto-yes flag here."""
 
 
+@approval.command("reposts")
+@click.option("--binding", required=True)
+@click.option("--dsn", envvar="LINKEDIN_PUBLISH_DSN", required=True, help="Writer-role DSN.")
+def approval_reposts(binding: str, dsn: str) -> None:
+    """Show held copies, their original publication and the exact approved content."""
+    from .postgres import require_asyncpg
+
+    async def read():
+        connection = await require_asyncpg().connect(dsn, **_pg_connect_kwargs())
+        try:
+            return await connection.fetch(
+                "SELECT p.publication_id, p.platform, p.payload_digest, p.scheduled_at, p.draft, "
+                "h.original_id FROM linkedin_publish.repost_holds h "
+                "JOIN linkedin_publish.publications p USING (publication_id) WHERE p.binding_id = $1 "
+                "AND h.confirmed_at IS NULL AND p.state = 'pending' AND p.expires_at > now() "
+                "ORDER BY p.scheduled_at, p.publication_id",
+                binding,
+            )
+        finally:
+            await connection.close()
+
+    click.echo(
+        json.dumps(
+            [{**dict(row), "draft": json.loads(row["draft"])} for row in asyncio.run(read())], default=str, indent=2
+        )
+    )
+
+
+@approval.command("confirm-repost")
+@click.option("--binding", required=True)
+@click.option("--publication", required=True)
+@click.option("--digest", required=True, help="The exact reviewed digest of the separate copy.")
+@click.option("--original", required=True, help="The original publication shown by approval reposts.")
+@click.option("--actor", required=True)
+@click.option("--dsn", envvar="LINKEDIN_PUBLISH_DSN", required=True, help="Writer-role DSN.")
+def confirm_repost(binding: str, publication: str, digest: str, original: str, actor: str, dsn: str) -> None:
+    """Release one intentional repost for its already approved delivery window."""
+    from .postgres import require_asyncpg
+
+    click.confirm(f"Allow {publication} ({digest}) to repeat {original} on {binding}?", abort=True)
+
+    async def confirm():
+        connection = await require_asyncpg().connect(dsn, **_pg_connect_kwargs())
+        try:
+            return await connection.fetchval(
+                "SELECT linkedin_publish.confirm_repost($1,$2,$3,$4,$5)", publication, binding, digest, original, actor
+            )
+        finally:
+            await connection.close()
+
+    if not asyncio.run(confirm()):
+        raise click.ClickException("No matching unconfirmed, approved and unexpired repost.")
+    click.echo(f"Confirmed intentional repost {publication} on {binding}.")
+
+
 @approval.command("record")
 @click.option("--publication", "publication_id", required=True)
 @click.option("--digest", "expected_digest", required=True, help="The digest you reviewed.")
