@@ -95,3 +95,11 @@ async def test_fingerprint_separates_destinations_and_exact_content(pool):
     assert await digest(dest="456") != base
     assert await digest(media=["b", "a"]) != base
     assert await digest(caption="Hello!") != base
+
+    async def image_key(filename, sha):
+        image = {"kind": "image", "asset": {"sha256": sha, "filename": filename}}
+        draft = {"commentary": "Hello", "media": image}
+        return await pool.fetchval(key, "linkedin", "urn:li:person:x", json.dumps(draft))
+
+    assert await image_key("one.png", "a" * 64) == await image_key("renamed.png", "a" * 64)
+    assert await image_key("one.png", "a" * 64) != await image_key("one.png", "b" * 64)

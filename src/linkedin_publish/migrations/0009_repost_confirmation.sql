@@ -5,7 +5,10 @@ SET LOCAL search_path TO linkedin_publish;
 CREATE FUNCTION repost_key(platform text, destination text, draft jsonb)
 RETURNS bytea LANGUAGE sql IMMUTABLE STRICT SET search_path = pg_catalog AS $$
     SELECT sha256(convert_to(jsonb_build_array(platform, destination,
-        CASE WHEN platform = 'linkedin' THEN draft - 'author_urn'
+        CASE WHEN platform = 'linkedin' THEN
+            jsonb_strip_nulls((draft - 'author_urn' #- '{media,asset,filename}'
+                              #- '{media,thumbnail,filename}') ||
+                              jsonb_build_object('visibility', coalesce(draft->>'visibility', 'PUBLIC')))
              ELSE (draft - ARRAY['account','schema_version','slot_utc','envelope_sha256','caption_sha256'])
                   #- '{parent,comment_version}' END)::text, 'UTF8'))
 $$;
