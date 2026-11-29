@@ -119,10 +119,10 @@ class TickResult:
     @property
     def outcome(self) -> str:
         """`no-work` requires positive evidence the inputs were empty."""
-        if self.due == 0:
-            return "no-work"
         if self.unknown or self.failed:
             return "partial"
+        if self.due == 0:
+            return "no-work"
         return "success"
 
     def as_dict(self) -> dict[str, object]:
@@ -225,7 +225,7 @@ class PublicationService:
         # promises to mutate no row. The next live tick performs them.
         await self._expire_overdue(binding, moment, result, write=not dry_run)
         if not dry_run:
-            await self._recover_leases(binding, moment)
+            result.unknown = await self._recover_leases(binding, moment, campaign_id)
 
         due = await self._store.find_due(
             binding_id=binding.binding_id, campaign_id=campaign_id, now=moment, limit=limit
@@ -510,7 +510,7 @@ class PublicationService:
 
     # ------------------------------------------------------------- recovery
 
-    async def _recover_leases(self, binding: AccountBinding, now: datetime) -> None:
+    async def _recover_leases(self, binding: AccountBinding, now: datetime, campaign_id: str | None) -> int:
         """Reclaim dead attempts.
 
         A `claimed` record whose lease died never began a send, so it returns to
@@ -518,7 +518,11 @@ class PublicationService:
         accepted, so it becomes `unknown` and waits for a human. These two are
         not symmetric and must never be collapsed.
         """
+        unresolved = 0
         for record in await self._all_for(binding):
+            in_scope = campaign_id is None or record.key.campaign_id == campaign_id
+            if record.state == "unknown" and in_scope:
+                unresolved += 1
             if record.lease_deadline is None or record.lease_deadline > now:
                 continue
             if record.state == "claimed":
@@ -541,6 +545,11 @@ class PublicationService:
                     },
                     "lease_expired_unknown",
                 )
+                if in_scope:
+                    settled = await self._store.get_publication(record.publication_id)
+                    if settled is not None and settled.state == "unknown":
+                        unresolved += 1
+        return unresolved
 
     async def _expire_overdue(
         self, binding: AccountBinding, now: datetime, result: TickResult, *, write: bool = True

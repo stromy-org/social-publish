@@ -164,7 +164,11 @@ async def assert_linkedin_intact(conn, before: dict[str, object]) -> None:  # no
         subject_kind="entra_oid", subject_id="subject-1", campaign_id="camp-1", post_id="pub-2", account_id="acct-1"
     )
     assert (await ledger.find_by_key(key)) is not None
-    assert len(await ledger.find_due(binding_id="bind_mbogl7_D8GJm", campaign_id=None, now=NOW, limit=10)) == 1
+    assert not await ledger.find_due(binding_id="bind_mbogl7_D8GJm", campaign_id=None, now=NOW, limit=10)
+    assert (
+        await conn.fetchval("SELECT original_id FROM linkedin_publish.repost_holds WHERE publication_id='pub-2'")
+        == "canary-1"
+    )
     open_grant = await ledger.get_grant("pub-2")
     assert open_grant is not None and open_grant.consumed_at is None
     approval = await ledger.get_approval("pub-3")
@@ -178,7 +182,7 @@ async def test_a_populated_ledger_upgrades_and_old_readers_still_read_it(pool, m
     async with scratch(pool, monkeypatch, upto=start) as (target, db):
         before = await populate_linkedin(db)
         applied = await pg.apply_migrations(target, applied_by="pytest")
-        assert applied[-3:] == [SOCIAL, META, "0008_publication_removed"]
+        assert applied[-4:] == [SOCIAL, META, "0008_publication_removed", "0009_repost_confirmation"]
         await assert_linkedin_intact(db, before)
         row = await db.fetchrow("SELECT platform FROM linkedin_publish.account_bindings")
         assert row["platform"] == "linkedin"
@@ -218,7 +222,12 @@ async def test_a_failed_0006_rolls_back_whole_and_a_retry_applies(pool, monkeypa
         await db.execute(
             "UPDATE linkedin_publish.account_bindings SET author_urn='urn:li:person:fixed' WHERE binding_id='bind-bad'"
         )
-        assert await pg.apply_migrations(target, applied_by="pytest") == [SOCIAL, META, "0008_publication_removed"]
+        assert await pg.apply_migrations(target, applied_by="pytest") == [
+            SOCIAL,
+            META,
+            "0008_publication_removed",
+            "0009_repost_confirmation",
+        ]
         await assert_linkedin_intact(db, before)
         # Re-running the file body itself is harmless: every statement is idempotent.
         sql = next(p for p in pg.migration_files() if p.stem == SOCIAL).read_text()
@@ -385,7 +394,6 @@ async def test_publish_due_runs_as_the_commissioner_and_a_runtime_sends_nothing(
     from tests.conftest import binding as li_binding
     from tests.conftest import make_client
 
-    draft = PostDraft(author_urn="urn:li:person:AbC123xyz", commentary="Canary.")
     native = li_binding(capabilities=(), publish_enabled=False).model_copy(
         update={"token_expires_at": datetime.now(UTC) + timedelta(days=30), "token_observed_at": datetime.now(UTC)}
     )
@@ -397,6 +405,7 @@ async def test_publish_due_runs_as_the_commissioner_and_a_runtime_sends_nothing(
     )
     owner = PostgresPublicationStore(pool)
     for pub in ("canary-rt", "canary-ok"):
+        draft = PostDraft(author_urn="urn:li:person:AbC123xyz", commentary=f"Commissioning fixture {pub}.")
         record = PublicationRecord(
             publication_id=pub,
             key=PublicationKey(
