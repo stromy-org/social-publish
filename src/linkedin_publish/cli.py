@@ -43,7 +43,7 @@ the hosted `import_manifest` tool); it approves nothing.
 
 `meta register` (DISABLED, nothing commissioned), `meta rotate` and `meta reenable`
 (the credential hold, as `account rotate`/`reenable`), `meta inspect --record`,
-`meta status`, `meta commission`, `meta publish-due` and `meta enable` are the Meta
+`meta status`, `meta commission`, `meta publish-due`, `meta cancel` and `meta enable` are the Meta
 twins of the canary route (ORG-PLAN-652 C5a): token
 evidence from `debug_token` (a measured expiry or explicit no-expiry), a grant
 for one Meta publication and one `unknown` (operation, format), the one send as
@@ -1858,6 +1858,98 @@ def meta_publish_due(binding_id: str, publication_id: str, actor: str, dsn: str,
             f"next: check it on Meta, then `meta enable --binding {binding_id} --operation {record.operation} "
             f"--format {record.format} --evidence {publication_id}`"
         )
+
+
+@meta.command("cancel")
+@click.option("--binding", "binding_id", required=True)
+@click.option("--publication", "publication_id", required=True, help="The one publication to withdraw.")
+@click.option("--actor", required=True, help="The identity recorded as the canceller.")
+@click.option(
+    "--dsn",
+    envvar="LINKEDIN_PUBLISH_DSN",
+    required=True,
+    help="A DSN acting as linkedin_publish_commissioner (0006/0007): the cancel transition.",
+)
+@click.option("--dry-run", is_flag=True, help="Show the pre-flight and withdraw nothing.")
+def meta_cancel(binding_id: str, publication_id: str, actor: str, dsn: str, dry_run: bool) -> None:
+    """Withdraw ONE Meta publication through `DispatchService.cancel`, then read it back.
+
+    A scheduled Facebook post is deleted on Meta and must no longer be listed in
+    the Page's `scheduled_posts`; the ledger row must read `cancelled`. Any other
+    outcome (`already_visible`, `cancel_failed`, `outcome_pending`, ...) or any
+    mismatch in either read-back is a failure. The token comes only from
+    META_ACCESS_TOKEN / META_CREDENTIAL_VERSION. Exit 0 cancelled and both
+    read-backs agree, 1 refused or not cancelled, 2 credentials, 5 read-back
+    mismatch (check Meta and the ledger by hand).
+    """
+    from social_publish import DispatchService, MetaGraphAdapter, SocialPublishError
+
+    binding = asyncio.run(_load_meta_binding(dsn, binding_id))
+
+    async def _read() -> Any:
+        async with _social_store(dsn) as store:
+            return await store.get(publication_id)
+
+    record = asyncio.run(_read())
+    if record is None:
+        click.echo(f"ABORT: no publication {publication_id} in the ledger.", err=True)
+        sys.exit(1)
+    _show_meta_stored(record)
+    if record.binding_id != binding_id:
+        click.echo(f"ABORT: {publication_id} belongs to binding {record.binding_id}, not {binding_id}.", err=True)
+        sys.exit(1)
+    credentials = _meta_credentials_from_env()
+    if credentials.credential_version != binding.credential_version:
+        click.echo(
+            f"ABORT: the environment holds credential version {credentials.credential_version!r} but binding "
+            f"{binding_id} names {binding.credential_version!r}. Set META_CREDENTIAL_VERSION, or rotate first.",
+            err=True,
+        )
+        sys.exit(2)
+    remote = record.remote_id if record.state == "scheduled" else None
+    click.echo("Cancel — this withdraws ONE Meta publication.")
+    click.echo(f"  state {record.state}   remote_id {record.remote_id or '—'}   actor {actor}")
+    if dry_run:
+        click.echo("dry run — nothing cancelled")
+        return
+    click.confirm(f"Cancel publication {publication_id} now, as {actor}?", abort=True)
+
+    class _Tokens:
+        async def get(self, _binding: Any) -> Any:
+            return credentials
+
+    async def _cancel() -> tuple[str | None, Any, bool | None, Any]:
+        async with _social_store(dsn) as store, _http_client() as http:
+            adapter = MetaGraphAdapter(http, _Tokens(), media=_meta_signer())
+            service = DispatchService(store, {"meta_graph": adapter}, actor=actor)
+            try:
+                outcome = await service.cancel(binding, publication_id)
+            except SocialPublishError as exc:
+                return None, exc, None, await store.get(publication_id)
+            stored = await store.get(publication_id)
+            still_listed = await adapter.is_scheduled(binding, record) if remote is not None else None
+            return outcome, None, still_listed, stored
+
+    outcome, failure, still_listed, stored = asyncio.run(_cancel())
+    if failure is not None:
+        detail = failure.as_dict()
+        click.echo(f"REFUSED  {publication_id}: {detail.get('code')} — {failure.message}", err=True)
+        sys.exit(1)
+    if outcome != "cancelled":
+        click.echo(f"NOT CANCELLED  {publication_id}: {outcome}", err=True)
+        sys.exit(1)
+    ledger_state = stored.state if stored is not None else "missing"
+    remote_gone = "not applicable (no remote object)" if still_listed is None else ("yes" if not still_listed else "NO")
+    click.echo(f"cancelled  {publication_id}")
+    click.echo(f"  ledger row state          {ledger_state}")
+    click.echo(f"  remote scheduled object gone  {remote_gone}")
+    if ledger_state != "cancelled" or still_listed:
+        click.echo(
+            f"READ-BACK MISMATCH  {publication_id}: ledger {ledger_state!r}, remote still scheduled "
+            f"{still_listed!r}; check Meta and the ledger by hand.",
+            err=True,
+        )
+        sys.exit(5)
 
 
 @meta.command("enable")

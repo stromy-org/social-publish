@@ -314,6 +314,11 @@ uv run social-publish meta publish-due --binding <id> --publication <pub id> --a
     --dsn "$COMMISSIONER_DSN"
 uv run social-publish meta enable --binding <id> --operation schedule_post --format text \
     --evidence <pub id> --dsn "$WRITER_DSN"
+# Withdraw one publication (v0.14.1) through DispatchService.cancel, then read back that
+# the Page's scheduled_posts no longer lists it and the ledger row is `cancelled`.
+# Exit 0 only when both agree; 1 not cancelled, 2 credentials, 5 read-back mismatch.
+uv run social-publish meta cancel --binding <id> --publication <pub id> --actor <operator> \
+    --dsn "$COMMISSIONER_DSN"
 ```
 
 The operator CLI holds no media-signing authority, so a media canary

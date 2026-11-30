@@ -396,6 +396,14 @@ class MetaGraphAdapter:
         listed = await self._scheduled_posts(binding, payload.account.native_account_id)
         return all(item.get("id") != record.remote_id for item in listed)
 
+    async def is_scheduled(self, binding: SocialBinding, record: SocialRecord) -> bool:
+        """Whether the record's remote object is still listed in the Page's `scheduled_posts` (read-only)."""
+        payload = self._payload(binding, record)
+        if payload.action != "schedule_post" or record.remote_id is None:
+            return False
+        listed = await self._scheduled_posts(binding, payload.account.native_account_id)
+        return any(item.get("id") == record.remote_id for item in listed)
+
     # -------------------------------------------------------- Facebook paths
 
     async def _schedule(self, binding: SocialBinding, payload: MetaPayload, now: datetime) -> SendResult:
