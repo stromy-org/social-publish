@@ -1,0 +1,120 @@
+{
+  "attestation_sha256": "d6dbccc377f7bbf1c89bae35a976265becf0a111255582ae52a5ac442763c61a",
+  "envelope_sha256": "61b5eba78e47b155779c7cb16a1c2fed7195034515ffb7109ab49a47429948d5",
+  "instance": {
+    "approvers": [
+      {
+        "backup": "Fixture Backup Approver",
+        "contact": "approver@fixture-brand.example",
+        "name": "Fixture Approver",
+        "role": "client approver"
+      },
+      {
+        "contact": "review page",
+        "name": "entra:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222",
+        "role": "approver"
+      }
+    ],
+    "instance_id": "fixture-brand"
+  },
+  "note": "ORG-PLAN-652 C6: a facade-signed page approval; ES256 test key, not a credential",
+  "now": "2026-12-03T09:00:00Z",
+  "record": {
+    "attestation": {
+      "actor": "entra:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222",
+      "approved_at": "2026-12-03T09:00:00Z",
+      "envelope_sha256": "61b5eba78e47b155779c7cb16a1c2fed7195034515ffb7109ab49a47429948d5",
+      "evidence": {
+        "decision_seq": 1,
+        "packet_revision": "fde3b16df44ddcc09303e5d52c36fb595419406039a73d7a45efcb2e3f30d864",
+        "surface": "facade-review-page"
+      },
+      "issuer": "stromy-workflows-facade",
+      "key_id": "es256:392b541713815b9a",
+      "kind": "approve",
+      "operation_key": "fixture-brand/fb-main/988c1ed80e4a/schedule_post",
+      "presence": "entra-signin+review-page-click",
+      "sequence": 1,
+      "supersedes": null
+    },
+    "envelope": {
+      "binding_id": "fixture-brand/fb-main",
+      "caption_bytes": 153,
+      "caption_sha256": "f87bdabf92dd45384230f07bf6f06fdead7e9c2401139084b2e5dbb55b05930b",
+      "envelope_version": "social-ops-approval/1",
+      "expires_utc": "2026-12-08T11:00:00Z",
+      "format": "text",
+      "instance_id": "fixture-brand",
+      "language": "fr",
+      "media": [],
+      "operation": "schedule_post",
+      "packet_revision": "fde3b16df44ddcc09303e5d52c36fb595419406039a73d7a45efcb2e3f30d864",
+      "platform": "facebook_page",
+      "policy_decision": {
+        "action": "schedule_post",
+        "counsel_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+        "material_questions": [],
+        "packs": [
+          {
+            "pack_id": "default",
+            "sha256": "fcf8b47d385b60e4547ecd9ccc4430414ec732f8692ab258078eac8160d3388e",
+            "version": "2026-11-26.3"
+          }
+        ]
+      },
+      "post_id": "988c1ed80e4a",
+      "public_fields": {
+        "ai_label": false,
+        "alt_text": [],
+        "interaction": "platform_default",
+        "links": [],
+        "promotional": false,
+        "visibility": "public"
+      },
+      "rights_evidence": [],
+      "route": "graph_native_schedule",
+      "slot_id": "2026-12-07-fb-main-tue-1200",
+      "slot_local": "2026-12-08T12:00:00+01:00",
+      "slot_utc": "2026-12-08T11:00:00Z",
+      "target": {
+        "account_id": "fb-main",
+        "account_platform_id": "100000000000001",
+        "comment_id": null,
+        "parent_post_id": null
+      },
+      "timezone": "Europe/Brussels"
+    },
+    "record_version": "social-ops-approval-record/1",
+    "signature_b64": "TIQ6sL17nUkiHSjrmPTkVRJfaVdHh1YhmLWukCa2zsskCBaeD6y8dAba3Z6h0ud+2beJHV74xMpciU1nPFpzlQ=="
+  },
+  "trust": {
+    "keys": [
+      {
+        "actor": "stromy-workflows-facade",
+        "alg": "ES256",
+        "key_id": "es256:392b541713815b9a",
+        "principals": [
+          {
+            "actor": "entra:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222",
+            "grants": [
+              {
+                "accounts": [
+                  "fb-main"
+                ],
+                "instance_id": "fixture-brand"
+              }
+            ]
+          }
+        ],
+        "public_jwk": {
+          "crv": "P-256",
+          "kty": "EC",
+          "x": "vXxzuIsum0ztpiAistqL4TGTpbVu3Cbn33hC4kzQtes",
+          "y": "BgWtp72oOsaiuA1-MUBA-kf_Frg7rIXO2wFEUbt85xo"
+        },
+        "role": "issuer"
+      }
+    ],
+    "schema_version": "social-ops-trust/1"
+  }
+}
