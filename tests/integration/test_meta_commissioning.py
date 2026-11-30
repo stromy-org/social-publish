@@ -84,6 +84,7 @@ async def test_a_populated_0006_ledger_upgrades_and_both_readers_still_read_it(p
             "0009_repost_confirmation",
             "0010_page_approval_import",
             "0011_interactive_drafts",
+            "0012_repost_never_sent_original",
         ]
 
         await assert_linkedin_intact(db, before)  # the LinkedIn reader, unchanged
@@ -135,6 +136,7 @@ async def test_a_failed_0007_rolls_back_whole_and_a_retry_applies(pool, monkeypa
             "0009_repost_confirmation",
             "0010_page_approval_import",
             "0011_interactive_drafts",
+            "0012_repost_never_sent_original",
         ]
         assert await db.fetchval(
             "SELECT has_column_privilege('linkedin_publish_commissioner', 'linkedin_publish.publications', "

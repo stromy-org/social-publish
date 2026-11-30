@@ -101,7 +101,7 @@ another adapter after an uncertain response, and never silently downgrades a
 format.
 
 **Database roles.** One schema, `linkedin_publish`, migrated only by the admin
-group with `db migrate` (0001 to 0008). `linkedin_publish_runtime` is the job
+group with `db migrate` (0001 to 0012). `linkedin_publish_runtime` is the job
 role; `linkedin_publish_writer` the operator role that alone records approvals;
 `linkedin_publish_commissioner` (0006) is limited to the commissioning send
 transitions, `consumed_at` and quota. None of these names change with the

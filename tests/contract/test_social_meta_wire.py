@@ -18,6 +18,7 @@ from tests.social_fakes import (
     IMAGE,
     NOW,
     PAGE,
+    PAGE_TOKEN,
     SIGNED,
     TOKEN,
     FakeGraph,
@@ -63,7 +64,7 @@ async def test_a_facebook_text_schedule_is_created_once_and_read_back() -> None:
     create = graph.writes()[0]
     assert create.body["published"] == "false"
     assert create.body["scheduled_publish_time"] == str(int((NOW + timedelta(hours=2)).timestamp()))
-    assert create.authorization == f"Bearer {TOKEN}"
+    assert create.authorization == f"Bearer {PAGE_TOKEN}"
     assert all(TOKEN not in c.path and "access_token" not in c.body for c in graph.calls)
 
     # A second tick only reads back; the schedule is never fresh work.
@@ -433,7 +434,10 @@ async def test_a_reply_checks_its_parent_then_sends_once(platform: str) -> None:
     edge = "comments" if platform == "facebook_page" else "replies"
     assert tick.published == 1
     assert [c.path for c in graph.writes()] == [f"777_1/{edge}"]
-    assert graph.calls[0].method == "GET" and graph.calls[0].path == "777_1"
+    calls = [c for c in graph.calls if c.path != "me/accounts"]
+    assert calls[0].method == "GET" and calls[0].path == "777_1"
+    expected = PAGE_TOKEN if platform == "facebook_page" else TOKEN
+    assert {c.authorization for c in calls} == {f"Bearer {expected}"}
 
 
 async def test_a_reply_to_an_edited_parent_is_held_with_zero_writes() -> None:
@@ -510,6 +514,108 @@ async def test_a_token_of_another_version_is_refused_before_transport() -> None:
     with pytest.raises(Refused, match="credential_version_mismatch"):
         await service.dispatch_one(binding, record.publication_id, now=NOW)
     assert graph.calls == []
+
+
+# --------------------------------------------------------- Page token (C6b)
+#
+# Live, 2026-11-30: the system-user token sent straight to POST /{page}/feed was
+# refused with HTTP 403, Graph code 200. Facebook Page calls must carry the bound
+# Page's own token, exchanged once through `me/accounts`; Instagram calls keep the
+# supplied token (the IG reference pages document a User access token).
+
+
+async def test_a_page_schedule_carries_the_page_token_exchanged_once() -> None:
+    graph = FakeGraph(assigned_pages=["100000000000777", PAGE, "100000000000888"], accounts_page_size=1)
+    binding = meta_binding(enabled=FB_TEXT)
+    store, service, record = await setup(graph, binding, meta_payload())
+
+    tick = await service.tick(binding, now=NOW, dry_run=False)
+    assert tick.scheduled == 1, tick.failures
+    stored = await store.get(record.publication_id)
+    assert stored is not None and stored.remote_id is not None
+    graph.go_live(stored.remote_id)
+    await service.tick(binding, now=NOW + timedelta(hours=3), dry_run=False)
+
+    (create,) = graph.writes()
+    assert create.path == f"{PAGE}/feed" and create.authorization == f"Bearer {PAGE_TOKEN}"
+    accounts = graph.account_reads()
+    assert len(accounts) == 2  # paged until the bound Page appeared, then cached
+    assert {c.authorization for c in accounts} == {f"Bearer {TOKEN}"}
+    page_calls = [c for c in graph.calls if c.path != "me/accounts"]
+    assert len(page_calls) >= 3 and {c.authorization for c in page_calls} == {f"Bearer {PAGE_TOKEN}"}
+    events = dumps([e.model_dump() for e in await store.events(record.publication_id)])
+    after = await store.get(record.publication_id)
+    assert leaked(graph, events, dumps(after.model_dump() if after else {}), dumps(tick.failures)) == []
+
+
+async def test_a_page_cancel_and_read_back_use_the_page_token() -> None:
+    graph = FakeGraph()
+    binding = meta_binding(enabled=FB_TEXT)
+    store, service, record = await setup(graph, binding, meta_payload())
+    await service.tick(binding, now=NOW, dry_run=False)
+
+    assert await service.cancel(binding, record.publication_id, now=NOW) == "cancelled"
+
+    assert [(c.method, c.authorization) for c in graph.writes()] == [
+        ("POST", f"Bearer {PAGE_TOKEN}"),
+        ("DELETE", f"Bearer {PAGE_TOKEN}"),
+    ]
+    assert len(graph.account_reads()) == 1
+
+
+async def test_a_page_not_among_the_tokens_pages_is_refused_with_zero_writes() -> None:
+    graph = FakeGraph(assigned_pages=["100000000000777"])
+    binding = meta_binding(enabled=FB_TEXT)
+    store, service, record = await setup(graph, binding, meta_payload())
+
+    tick = await service.tick(binding, now=NOW, dry_run=False)
+
+    stored = await store.get(record.publication_id)
+    assert graph.writes() == []
+    assert stored is not None and stored.state == "failed" and stored.failure_code == "page_not_assigned"
+    assert tick.failures[0]["code"] == "page_not_assigned"
+    assert "other-page-token" not in dumps(tick.failures) + dumps(stored.model_dump())
+    assert [c.path for c in graph.calls] == ["me/accounts"]
+
+
+async def test_a_refused_page_exchange_is_a_definite_refusal_not_an_unknown() -> None:
+    graph = FakeGraph(accounts_error=FakeGraph.error(190, status=400))
+    binding = meta_binding(enabled=FB_TEXT)
+    store, service, record = await setup(graph, binding, meta_payload())
+
+    tick = await service.tick(binding, now=NOW, dry_run=False)
+
+    stored = await store.get(record.publication_id)
+    assert graph.writes() == [] and tick.unknown == 0
+    assert stored is not None and stored.state == "failed" and stored.failure_code == "token_invalid"
+
+
+async def test_instagram_calls_keep_the_supplied_token_and_never_exchange() -> None:
+    graph = FakeGraph()
+    binding = meta_binding("instagram_professional", enabled=IG_IMAGE)
+    store, service, record = await setup(
+        graph, binding, meta_payload("instagram_professional", fmt="feed_image", media=(IMAGE,))
+    )
+    graph.status_script = {"900000000000001": ["FINISHED"]}
+
+    tick = await service.tick(binding, now=NOW, dry_run=False)
+
+    assert tick.published == 1, tick.failures
+    assert graph.account_reads() == []
+    assert {c.authorization for c in graph.calls} == {f"Bearer {TOKEN}"}
+
+
+async def test_the_page_token_is_cached_per_binding_not_shared() -> None:
+    """One adapter serves many bindings: a second Page binding runs its own exchange."""
+    graph = FakeGraph()
+    meta = adapter(graph)
+    first = meta_binding(enabled=FB_TEXT, binding_id="bind-a")
+    second = meta_binding(enabled=FB_TEXT, binding_id="bind-b")
+    for binding in (first, second, first):
+        record = record_for(binding, meta_payload())
+        assert await meta.is_scheduled(binding, record.model_copy(update={"remote_id": f"{PAGE}_x"})) is False
+
+    assert len(graph.account_reads()) == 2
 
 
 def test_outcome_unknown_is_not_a_refusal() -> None:
