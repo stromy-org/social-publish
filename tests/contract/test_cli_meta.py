@@ -192,3 +192,81 @@ def test_the_meta_verbs_refuse_a_linkedin_binding(world: dict[str, object]) -> N
     world["bindings"]._bindings[li.binding_id] = li  # type: ignore[attr-defined]  # noqa: SLF001
     code, out = run("meta", "status", "--binding", li.binding_id)
     assert code == 1 and "use the `account` verbs" in out
+
+
+# ------------------------------------------------------------ meta cancel ----
+
+CANCEL = ["meta", "cancel", "--binding", "bind-facebook_page", "--publication", "canary-1", "--actor", ACTOR]
+
+
+def _scheduled(world: dict[str, object]) -> None:
+    assert run(*commission(world))[0] == 0
+    code, out = run(*SEND)
+    assert code == 0 and "scheduled  canary-1" in out, out
+
+
+def _ledger_state(world: dict[str, object]) -> str:
+    stored = asyncio.run(world["ledger"].get("canary-1"))  # type: ignore[attr-defined]
+    return stored.state
+
+
+def test_cancel_withdraws_the_scheduled_post_and_reads_both_sides_back(world: dict[str, object]) -> None:
+    _scheduled(world)
+    graph = world["graph"]
+    assert len(graph.scheduled) == 1  # type: ignore[attr-defined]
+    code, out = run(*CANCEL, "--dry-run")
+    assert code == 0 and "dry run" in out and _ledger_state(world) == "scheduled"
+    code, out = run(*CANCEL)
+    assert code == 0, out
+    assert "cancelled  canary-1" in out and "remote scheduled object gone  yes" in out
+    assert graph.scheduled == {}  # type: ignore[attr-defined]
+    assert [c for c in graph.writes() if c.method == "DELETE"]  # type: ignore[attr-defined]
+    assert _ledger_state(world) == "cancelled"
+
+
+def test_cancel_exits_nonzero_when_meta_keeps_the_post(world: dict[str, object]) -> None:
+    """Negative control: the remote object survives the DELETE, so the verb must not report success."""
+    _scheduled(world)
+    graph = world["graph"]
+    graph._delete = lambda node: {"success": True}  # type: ignore[attr-defined,method-assign]
+    code, out = run(*CANCEL)
+    assert code == 1 and "cancel_failed" in out and "cancelled  canary-1" not in out
+    assert len(graph.scheduled) == 1  # type: ignore[attr-defined]
+    assert _ledger_state(world) == "scheduled"
+
+
+def test_cancel_exits_nonzero_when_the_readback_disagrees(
+    world: dict[str, object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The adapter said cancelled, but the independent read-back still lists the object."""
+    from social_publish import MetaGraphAdapter
+
+    _scheduled(world)
+
+    async def still_listed(self: object, binding: object, record: object) -> bool:
+        return True
+
+    monkeypatch.setattr(MetaGraphAdapter, "is_scheduled", still_listed)
+    code, out = run(*CANCEL)
+    assert code == 5 and "READ-BACK MISMATCH" in out
+
+
+def test_cancel_refuses_an_unsent_state_it_cannot_withdraw_and_the_wrong_binding(world: dict[str, object]) -> None:
+    code, out = run(*CANCEL)  # still pending: nothing remote, the ledger row is cancelled
+    assert code == 0 and "not applicable (no remote object)" in out and _ledger_state(world) == "cancelled"
+    code, out = run(*CANCEL)  # already cancelled: no longer withdrawable
+    assert code == 1 and "NOT CANCELLED" in out
+    code, out = run("meta", "cancel", "--binding", "bind-other", "--publication", "canary-1", "--actor", ACTOR)
+    assert code == 1
+
+
+def test_cancel_takes_the_token_from_the_environment_only(
+    world: dict[str, object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _scheduled(world)
+    monkeypatch.delenv("META_ACCESS_TOKEN")
+    code, out = run(*CANCEL)
+    assert code == 2 and "META_ACCESS_TOKEN" in out
+    assert _ledger_state(world) == "scheduled"
+    code, out = run(*CANCEL, "--token", TOKEN)
+    assert code == 2 and TOKEN not in out  # no such option; the value is never echoed
