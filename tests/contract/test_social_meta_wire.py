@@ -125,6 +125,26 @@ async def test_a_refused_cancel_stays_scheduled_and_visible() -> None:
     assert stored is not None and stored.state == "scheduled" and stored.failure_code == "cancel_failed"
 
 
+async def test_cancel_never_deletes_a_post_that_went_live() -> None:
+    """F79: the slot passed after scheduling; a cancel must refuse, not DELETE the public post."""
+    graph = FakeGraph()
+    binding = meta_binding(enabled=FB_TEXT)
+    store, service, record = await setup(graph, binding, meta_payload())
+    await service.tick(binding, now=NOW, dry_run=False)
+    stored = await store.get(record.publication_id)
+    assert stored is not None and stored.remote_id is not None
+    graph.go_live(stored.remote_id)
+
+    assert await service.cancel(binding, record.publication_id, now=NOW) == "already_visible"
+
+    assert [c.method for c in graph.writes()] == ["POST"]  # no DELETE
+    assert stored.remote_id in graph.published
+    after = await store.get(record.publication_id)
+    assert after is not None and after.state == "scheduled"
+    kinds = [e.kind for e in await store.events(record.publication_id)]
+    assert "already_visible" in kinds and "cancelled" not in kinds
+
+
 async def test_a_photo_schedule_sends_a_signed_url_in_the_body_only() -> None:
     graph = FakeGraph()
     binding = meta_binding(enabled=FB_TEXT)

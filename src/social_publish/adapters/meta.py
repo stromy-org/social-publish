@@ -61,7 +61,7 @@ import httpx
 
 from ..errors import Deferred, OutcomeUnknown, Refused
 from ..model import MetaPayload, SocialBinding, SocialRecord
-from .base import Persist, Resolution, SendResult, StageResult
+from .base import AlreadyVisible, Persist, Resolution, SendResult, StageResult
 
 __all__ = [
     "GRAPH_VERSION",
@@ -389,6 +389,14 @@ class MetaGraphAdapter:
         payload = self._payload(binding, record)
         if payload.action != "schedule_post" or record.remote_id is None:
             return False
+        # Never delete a public post: re-read the object first (F79). A post whose slot
+        # passed since it was scheduled is live, and a DELETE would remove it.
+        try:
+            node = await self._read(binding, record.remote_id, {"fields": _SCHEDULED_FIELDS})
+        except (Refused, Deferred, OutcomeUnknown):
+            return False
+        if node.get("is_published") is True:
+            raise AlreadyVisible(record.remote_id)
         try:
             await self._write(binding, "DELETE", record.remote_id, {})
         except (Refused, Deferred, OutcomeUnknown):
@@ -433,7 +441,13 @@ class MetaGraphAdapter:
         if match is None:
             raise OutcomeUnknown("the created schedule did not read back", remote_id=created)
         if match.get("message") != payload.caption or str(match.get("scheduled_publish_time")) != when:
-            if await self.cancel(binding, _with_remote(binding, payload, created), now):
+            try:
+                withdrawn = await self.cancel(binding, _with_remote(binding, payload, created), now)
+            except AlreadyVisible as exc:
+                raise OutcomeUnknown(
+                    "the read-back did not match and the post is already published", remote_id=created
+                ) from exc
+            if withdrawn:
                 return SendResult("cancelled", remote_id=created)
             raise OutcomeUnknown("the read-back did not match and the withdrawal did not verify", remote_id=created)
         return SendResult("scheduled", remote_id=created)

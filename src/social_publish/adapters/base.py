@@ -20,7 +20,8 @@ is handed — a binding and a record, never the store — and by what it may ans
   unresolved answer keeps the record `unknown`. They never write to the
   provider and never call `send()`.
 * `cancel()` — withdraw a remotely scheduled object; True only when a read-back
-  shows it gone.
+  shows it gone. Raises `AlreadyVisible` (before any delete) when the object is
+  already published.
 """
 
 from __future__ import annotations
@@ -32,7 +33,14 @@ from typing import Literal, Protocol
 
 from ..model import SocialBinding, SocialRecord
 
-__all__ = ["Persist", "Resolution", "SendResult", "SocialAdapter", "StageResult"]
+__all__ = ["AlreadyVisible", "Persist", "Resolution", "SendResult", "SocialAdapter", "StageResult"]
+
+
+class AlreadyVisible(Exception):
+    """`cancel()` found the remote object already published; nothing was deleted.
+
+    A cancel never deletes a public post. The core answers `already_visible`."""
+
 
 #: Durably record staging on the claimed row before acting on it.
 Persist = Callable[[dict[str, object]], Awaitable[None]]

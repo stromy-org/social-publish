@@ -50,7 +50,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
-from .adapters.base import Resolution, SocialAdapter
+from .adapters.base import AlreadyVisible, Resolution, SocialAdapter
 from .errors import CapabilityRefused, Deferred, OutcomeUnknown, Refused, SocialPublishError, StoreConflict
 from .ledger import SocialEvent, SocialGrant, SocialStore
 from .model import SocialBinding, SocialRecord
@@ -422,7 +422,14 @@ class DispatchService:
         if record.state != "scheduled":
             return "too_late"
         adapter = self.adapter_for(binding)
-        if await adapter.cancel(binding, record, moment):
+        try:
+            withdrawn = await adapter.cancel(binding, record, moment)
+        except AlreadyVisible:
+            # The post went live since it was scheduled: nothing was deleted. The ledger
+            # row is left for `read_back` to settle; the refusal is the event.
+            await self._event(publication_id, "already_visible", {"remote_id": record.remote_id})
+            return "already_visible"
+        if withdrawn:
             await self._safe(record, "scheduled", {"state": "cancelled"}, "cancelled")
             return "cancelled"
         await self._safe(record, "scheduled", {"failure_code": "cancel_failed"}, "cancel_failed")
