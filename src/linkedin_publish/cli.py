@@ -1935,6 +1935,13 @@ def meta_cancel(binding_id: str, publication_id: str, actor: str, dsn: str, dry_
         detail = failure.as_dict()
         click.echo(f"REFUSED  {publication_id}: {detail.get('code')} — {failure.message}", err=True)
         sys.exit(1)
+    if outcome == "already_visible":
+        click.echo(
+            f"ALREADY PUBLISHED  {publication_id}: the post went live; nothing was deleted. "
+            "A public post is never removed through cancel.",
+            err=True,
+        )
+        sys.exit(1)
     if outcome != "cancelled":
         click.echo(f"NOT CANCELLED  {publication_id}: {outcome}", err=True)
         sys.exit(1)

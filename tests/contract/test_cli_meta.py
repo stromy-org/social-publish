@@ -235,6 +235,18 @@ def test_cancel_exits_nonzero_when_meta_keeps_the_post(world: dict[str, object])
     assert _ledger_state(world) == "scheduled"
 
 
+def test_cancel_refuses_a_post_that_already_went_live(world: dict[str, object]) -> None:
+    """F79 negative control: the old code DELETEd the public post and reported it cancelled."""
+    _scheduled(world)
+    graph = world["graph"]
+    graph.go_live(next(iter(graph.scheduled)))  # type: ignore[attr-defined]
+    code, out = run(*CANCEL)
+    assert code == 1 and "ALREADY PUBLISHED" in out and "cancelled  canary-1" not in out
+    assert not [c for c in graph.writes() if c.method == "DELETE"]  # type: ignore[attr-defined]
+    assert len(graph.published) == 1  # type: ignore[attr-defined]
+    assert _ledger_state(world) == "scheduled"
+
+
 def test_cancel_exits_nonzero_when_the_readback_disagrees(
     world: dict[str, object], monkeypatch: pytest.MonkeyPatch
 ) -> None:
