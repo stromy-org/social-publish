@@ -41,9 +41,23 @@ record (`estimated_time_to_regain_access` from `X-Business-Use-Case-Usage` sets
 `not_before`); usage above 75 % on any field defers a write before it is sent.
 Safe reads retry at most three times; a write is never retried.
 
-**Secrets.** The token goes in the `Authorization` header only. A signed media
-URL goes in the form body only. Neither is ever placed in an error, an event or
-a return value; errors keep only the Graph code, subcode and `fbtrace_id`.
+**Tokens.** The provider supplies one token per binding: a system-user (or
+user) token, not a Page token. Facebook Page calls (feed and photo creates,
+`scheduled_posts`/`published_posts` reads, node reads, DELETE, comment reads and
+replies) are authorised as the Page, so the adapter exchanges the supplied token
+for the bound Page's own token, the way the C3 operator transport does
+(comms-mcp `social-ops` `_graph.py` `_ensure_page_token`): `GET me/accounts`,
+paged, matching `id == binding.native_account_id`. The Page token is cached in
+memory per binding and supplied-token version, and a Page that is not among the
+token's Pages is a definite `page_not_assigned` refusal before any write. Sending
+the supplied token straight to `POST /{page}/feed` is refused by Graph with HTTP
+403, code 200 (live, 2026-11-30). Instagram calls keep the supplied token: the
+Instagram reference pages (`ig-user/media`, `ig-comment/replies`) document a User
+access token, and an Instagram binding names an IG user id, not a Page.
+
+**Secrets.** Tokens go in the `Authorization` header only. A signed media URL
+goes in the form body only. None is ever placed in an error, an event or a return
+value; errors keep only the Graph code, subcode and `fbtrace_id`.
 """
 
 from __future__ import annotations
@@ -107,6 +121,8 @@ _IG_CONTAINER = {2207027, 2207008, 2207020}
 _IG_RESTRICTION = {2207050, 2207051}
 
 _SCHEDULED_FIELDS = "id,message,scheduled_publish_time,is_published,created_time"
+_ACCOUNTS_FIELDS = "id,access_token"
+MAX_ACCOUNT_PAGES = 20
 
 
 def comment_version(text: str) -> str:
@@ -116,7 +132,13 @@ def comment_version(text: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class MetaCredentials:
-    """A Page (or BISU) token for exactly one binding, and the version it was issued as."""
+    """The supplied token for exactly one binding, and the version it was issued as.
+
+    A system-user (or user) token with the binding's Page or Instagram account
+    assigned. It is never used directly on a Facebook Page: the adapter exchanges
+    it through `me/accounts` for the bound Page's own token. An Instagram binding
+    uses it as is.
+    """
 
     access_token: str
     credential_version: str
@@ -249,6 +271,9 @@ class MetaGraphAdapter:
         self._poll_interval = poll_interval
         self._sleep = sleep
         self._usage = 0.0
+        # (binding_id, Page id, credential version, supplied-token digest) -> Page token.
+        # In memory only; never logged, persisted or returned.
+        self._page_tokens: dict[tuple[str, str, str, str], str] = {}
 
     # ------------------------------------------------------------- contract
 
@@ -596,10 +621,61 @@ class MetaGraphAdapter:
                 f"the token is version {credentials.credential_version!r}; the binding names "
                 f"{binding.credential_version!r}",
             )
-        return {"Authorization": f"Bearer {credentials.access_token}"}
+        token = credentials.access_token
+        if binding.platform == "facebook_page":
+            token = await self._page_token(binding, credentials)
+        return {"Authorization": f"Bearer {token}"}
 
-    async def _call(self, binding: SocialBinding, method: str, path: str, params: dict[str, str]) -> dict[str, object]:
-        headers = await self._headers(binding)
+    async def _page_token(self, binding: SocialBinding, credentials: MetaCredentials) -> str:
+        """The bound Page's own token, exchanged from the supplied one through `me/accounts`.
+
+        Raises `Refused`/`Deferred` only (a read, before any write leaves), so a
+        failed exchange can never be mistaken for an ambiguous send.
+        """
+        page = binding.native_account_id
+        if not page:
+            raise Refused("page_not_assigned", "the Facebook binding names no Graph Page id", final=True)
+        digest = hashlib.sha256(credentials.access_token.encode("utf-8")).hexdigest()
+        key = (binding.binding_id, page, credentials.credential_version, digest)
+        cached = self._page_tokens.get(key)
+        if cached is not None:
+            return cached
+        supplied = {"Authorization": f"Bearer {credentials.access_token}"}
+        params = {"fields": _ACCOUNTS_FIELDS, "limit": "100"}
+        for _page in range(MAX_ACCOUNT_PAGES):
+            body = await self._read(binding, "me/accounts", params, headers=supplied)
+            data = body.get("data")
+            for entry in data if isinstance(data, list) else []:
+                if not isinstance(entry, dict) or str(entry.get("id")) != page:
+                    continue
+                token = entry.get("access_token")
+                if isinstance(token, str) and token:
+                    self._page_tokens[key] = token
+                    return token
+            paging = body.get("paging")
+            cursors = paging.get("cursors") if isinstance(paging, dict) else None
+            after = cursors.get("after") if isinstance(cursors, dict) else None
+            if not after or not (isinstance(paging, dict) and paging.get("next")):
+                break
+            params = {"fields": _ACCOUNTS_FIELDS, "limit": "100", "after": str(after)}
+        raise Refused(
+            "page_not_assigned",
+            f"the bound Page {page} is not among the token's Pages (me/accounts); "
+            "assign the Page to the token's system user, or bind the Graph Page id me/accounts returns",
+            final=True,
+        )
+
+    async def _call(
+        self,
+        binding: SocialBinding,
+        method: str,
+        path: str,
+        params: dict[str, str],
+        *,
+        headers: dict[str, str] | None = None,
+    ) -> dict[str, object]:
+        if headers is None:
+            headers = await self._headers(binding)
         url = f"{self._base}/{path.lstrip('/')}"
         try:
             if method == "GET":
@@ -636,11 +712,18 @@ class MetaGraphAdapter:
             raise failure
         return body if isinstance(body, dict) else {}
 
-    async def _read(self, binding: SocialBinding, path: str, params: dict[str, str]) -> dict[str, object]:
+    async def _read(
+        self,
+        binding: SocialBinding,
+        path: str,
+        params: dict[str, str],
+        *,
+        headers: dict[str, str] | None = None,
+    ) -> dict[str, object]:
         last: Exception | None = None
         for attempt in range(MAX_READ_ATTEMPTS):
             try:
-                return await self._call(binding, "GET", path, params)
+                return await self._call(binding, "GET", path, params, headers=headers)
             except _TransportLost as exc:
                 last = exc
             except _GraphError as exc:

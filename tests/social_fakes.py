@@ -8,6 +8,12 @@ reads and replies. Every request is recorded (method, path, body), so a test
 can count writes, prove a read-only path wrote nothing, and check that no token
 or signed URL leaked anywhere but the header and the body.
 
+Tokens are checked the way Graph checks them (C6b, 2026-11-30): `TOKEN` is the
+supplied system-user token, which may only call `me/accounts` and the Instagram
+edges; every Facebook Page call must carry `PAGE_TOKEN`, the bound Page's own
+token that `me/accounts` hands back. A Page call with the supplied token gets
+the live refusal, HTTP 403 with Graph code 200.
+
 A fault is queued per operation. `lost` applies the write and then loses the
 response (the dangerous case: Meta did it, we did not hear); `lost_before`
 loses it without applying; an `httpx.Response` is returned as-is.
@@ -40,7 +46,8 @@ from social_publish.adapters.meta import comment_version
 NOW = datetime(2026, 12, 3, 10, 0, tzinfo=UTC)
 PAGE = "100000000000001"
 IG = "170000000000001"
-TOKEN = "test-page-token-not-a-real-credential"
+TOKEN = "test-system-user-token-not-a-real-credential"
+PAGE_TOKEN = "test-page-token-not-a-real-credential"
 SIGNED = "https://assets.example/signed/abc?sig=SECRET-SIGNATURE"
 IMAGE = "sha256:" + "c" * 64
 PATH_PREFIX = "/v27.0/"
@@ -74,6 +81,11 @@ class FakeGraph:
     quota: tuple[int, int] = (0, 50)
     usage_header: str | None = None
     readback_message_override: str | None = None
+    #: Pages `me/accounts` lists for the supplied token, in order; None = just the bound Page.
+    assigned_pages: list[str] | None = None
+    accounts_page_size: int = 100
+    accounts_error: httpx.Response | None = None
+    ig_comment_ids: set[str] = field(default_factory=set)
     _ids: itertools.count[int] = field(default_factory=lambda: itertools.count(900000000000001))
 
     # ------------------------------------------------------------ helpers
@@ -90,7 +102,12 @@ class FakeGraph:
     def add_comment(self, comment_id: str, text: str, *, platform: str = "facebook_page") -> str:
         key = "message" if platform == "facebook_page" else "text"
         self.comments[comment_id] = {"id": comment_id, key: text}
+        if platform != "facebook_page":
+            self.ig_comment_ids.add(comment_id)
         return comment_version(text)
+
+    def account_reads(self) -> list[Call]:
+        return [call for call in self.calls if call.path == "me/accounts"]
 
     def client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(transport=httpx.MockTransport(self.handler))
@@ -123,6 +140,17 @@ class FakeGraph:
         self.calls.append(Call(request.method, rel, body, request.headers.get("authorization")))
         parts = rel.split("/")
         method = request.method
+        authorization = request.headers.get("authorization")
+
+        if method == "GET" and parts == ["me", "accounts"]:
+            if self.accounts_error is not None:
+                return self.accounts_error
+            if authorization != f"Bearer {TOKEN}":
+                return self.error(190, status=400)
+            return self._accounts(body)
+        expected = TOKEN if self._instagram_scoped(parts) else PAGE_TOKEN
+        if authorization != f"Bearer {expected}":
+            return self.error(200, status=403, message="(#200) Permissions error")
 
         if method == "POST" and parts == [self.page, "feed"]:
             return self._write("feed", lambda: self._create_schedule(body["message"], body["scheduled_publish_time"]))
@@ -157,6 +185,25 @@ class FakeGraph:
                 return self._write("delete", lambda: self._delete(node))
             return self._read_node(node)
         return self.error(100, status=400)
+
+    def _instagram_scoped(self, parts: list[str]) -> bool:
+        head = parts[0]
+        return head == self.ig or head in self.containers or head in self.media or head in self.ig_comment_ids
+
+    def _accounts(self, query: dict[str, str]) -> httpx.Response:
+        pages = [self.page] if self.assigned_pages is None else list(self.assigned_pages)
+        start = int(query.get("after", "0"))
+        chunk = pages[start : start + self.accounts_page_size]
+        data = [
+            {"id": page, "name": f"Fixture page {page}", "tasks": ["CREATE_CONTENT", "MODERATE"],
+             "access_token": PAGE_TOKEN if page == self.page else f"other-page-token-{page}"}
+            for page in chunk
+        ]  # fmt: skip
+        end = start + len(chunk)
+        paging: dict[str, object] = {"cursors": {"before": str(start), "after": str(end)}}
+        if end < len(pages):
+            paging["next"] = f"https://graph.example/me/accounts?after={end}"
+        return self._json({"data": data, "paging": paging})
 
     def _write(self, op: str, effect: object) -> httpx.Response:
         fault = self._fault(op)
@@ -349,8 +396,9 @@ def approval_for(record: SocialRecord) -> SocialApproval:
 
 def leaked(graph: FakeGraph, *texts: str) -> list[str]:
     """Any secret that appears outside the Authorization header or the request body."""
-    found = [f"path {call.path}" for call in graph.calls if TOKEN in call.path or SIGNED in call.path]
-    found.extend(text[:80] for text in texts if TOKEN in text or SIGNED in text or "SECRET-SIGNATURE" in text)
+    secrets = (TOKEN, PAGE_TOKEN, SIGNED)
+    found = [f"path {call.path}" for call in graph.calls if any(secret in call.path for secret in secrets)]
+    found.extend(text[:80] for text in texts if any(secret in text for secret in secrets) or "SECRET-SIGNATURE" in text)
     return found
 
 
