@@ -75,6 +75,12 @@ from .states import SocialState
 
 __all__ = [
     "C3_ENVELOPE_VERSION",
+    "ISSUER_KINDS",
+    "TRUST_ROLES",
+    "TrustedPrincipal",
+    "build_import",
+    "es256_key_id",
+    "es256_point",
     "C3_HANDOVER_VERSION",
     "C3_RECORD_VERSION",
     "C3_TRUST_VERSION",
@@ -145,22 +151,48 @@ def key_id_for(public_key: bytes) -> str:
     return "ed25519:" + hashlib.sha256(public_key).hexdigest()[:16]
 
 
+#: Trust roles. An `issuer` attests on behalf of the principals its entry lists (C6).
+TRUST_ROLES = ("operator", "approver", "issuer")
+#: Attestation kinds an issuer may sign: an approval, never a revocation or a removal.
+ISSUER_KINDS = ("approve",)
+
+
+@dataclass
+class TrustedPrincipal:
+    """One human an issuer may attest for, with that human's own grants (C6)."""
+
+    actor: str
+    grants: list[dict[str, Any]] = field(default_factory=list)
+    revoked_at: str | None = None
+
+
 @dataclass
 class TrustedKey:
     key_id: str
     public_key: bytes
     actor: str
-    role: str  # "operator" (any instance) or "approver" (its grants only)
+    role: str  # "operator" (any instance), "approver" (its grants only) or "issuer" (C6)
     grants: list[dict[str, Any]] = field(default_factory=list)
     revoked_at: str | None = None
+    alg: str = "Ed25519"
+    principals: dict[str, TrustedPrincipal] = field(default_factory=dict)
 
 
 def load_trust(doc: object) -> dict[str, TrustedKey]:
-    """Parse a `social-ops-trust/1` document. Malformed trust is an error, never empty trust."""
+    """Parse a `social-ops-trust/1` document. Malformed trust is an error, never empty trust.
+
+    Same semantics as comms-mcp social-ops `_approval.load_trust`: an Ed25519 key is
+    an `operator` or an `approver`; an `alg: ES256` entry is the review facade's
+    `issuer`, carrying a public JWK only and the Entra principals it may attest for.
+    """
     if not isinstance(doc, dict) or doc.get("schema_version") != C3_TRUST_VERSION:
         raise ApprovalRefused("trust_invalid", f"trust document must have schema_version {C3_TRUST_VERSION}")
     keys: dict[str, TrustedKey] = {}
     for entry in doc.get("keys") or []:
+        if isinstance(entry, dict) and entry.get("alg") == "ES256":
+            issuer = _load_issuer(entry)
+            keys[issuer.key_id] = issuer
+            continue
         try:
             public = _unb64(entry["public_key_b64"], "public_key_b64")
             key = TrustedKey(
@@ -183,6 +215,88 @@ def load_trust(doc: object) -> dict[str, TrustedKey]:
     return keys
 
 
+def _unb64url(text: str, what: str) -> bytes:
+    try:
+        return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+    except (binascii.Error, ValueError, TypeError, AttributeError) as exc:
+        raise ApprovalRefused("trust_invalid", f"{what} is not base64url") from exc
+
+
+def es256_point(jwk: object) -> bytes:
+    """The uncompressed P-256 point (0x04 || x || y) of a public JWK; refuses anything else."""
+    if not isinstance(jwk, dict) or jwk.get("kty") != "EC" or jwk.get("crv") != "P-256":
+        raise ApprovalRefused("trust_invalid", "an ES256 issuer needs an EC P-256 public JWK")
+    if "d" in jwk:
+        raise ApprovalRefused("trust_invalid", "the trust file holds public keys only (the JWK carries d)")
+    x, y = _unb64url(str(jwk.get("x", "")), "x"), _unb64url(str(jwk.get("y", "")), "y")
+    if len(x) != 32 or len(y) != 32:
+        raise ApprovalRefused("trust_invalid", "an ES256 issuer JWK needs 32-byte x and y")
+    return b"\x04" + x + y
+
+
+def es256_key_id(point: bytes) -> str:
+    return "es256:" + hashlib.sha256(point).hexdigest()[:16]
+
+
+def _load_issuer(entry: dict[str, Any]) -> TrustedKey:
+    """An ES256 issuer entry: the facade's public key and the principals it may attest for."""
+    try:
+        point = es256_point(entry["public_jwk"])
+        if entry["role"] != "issuer":
+            raise ApprovalRefused("trust_invalid", f"an ES256 key must have role issuer, not {entry['role']!r}")
+        principals: dict[str, TrustedPrincipal] = {}
+        for p in entry.get("principals") or []:
+            principal = TrustedPrincipal(
+                actor=p["actor"], grants=list(p.get("grants") or []), revoked_at=p.get("revoked_at")
+            )
+            if not principal.actor.startswith("entra:"):
+                raise ApprovalRefused("trust_invalid", f"issuer principal {principal.actor!r} is not an Entra actor")
+            principals[principal.actor] = principal
+        key = TrustedKey(
+            key_id=entry["key_id"],
+            public_key=point,
+            actor=entry["actor"],
+            role="issuer",
+            revoked_at=entry.get("revoked_at"),
+            alg="ES256",
+            principals=principals,
+        )
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise ApprovalRefused("trust_invalid", f"trust issuer entry is incomplete: {exc}") from exc
+    if key.key_id != es256_key_id(point):
+        raise ApprovalRefused("trust_invalid", f"trust key {entry.get('key_id')!r} does not match its public key")
+    return key
+
+
+def _es256_verify(point: bytes, signature: bytes, message: bytes) -> bool:
+    """ES256 over SHA-256 with the raw r || s signature Key Vault returns (RFC 7518 3.4)."""
+    try:
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
+    except ModuleNotFoundError as exc:  # pragma: no cover - exercised by the extra
+        raise ApprovalRefused(
+            "verifier_unavailable", "install the `meta` extra (cryptography) to verify approvals"
+        ) from exc
+    if len(signature) != 64:
+        return False
+    der = encode_dss_signature(int.from_bytes(signature[:32], "big"), int.from_bytes(signature[32:], "big"))
+    try:
+        ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), point).verify(
+            der, message, ec.ECDSA(hashes.SHA256())
+        )
+    except (InvalidSignature, ValueError):
+        return False
+    return True
+
+
+def _signature_ok(key: TrustedKey, signature: bytes, message: bytes) -> bool:
+    if key.alg == "ES256":
+        return _es256_verify(key.public_key, signature, message)
+    return _ed25519_verify(key.public_key, signature, message)
+
+
 def _ed25519_verify(public_key: bytes, signature: bytes, message: bytes) -> bool:
     try:
         from cryptography.exceptions import InvalidSignature
@@ -198,13 +312,19 @@ def _ed25519_verify(public_key: bytes, signature: bytes, message: bytes) -> bool
     return True
 
 
-def _granted(key: TrustedKey, instance: dict[str, Any], account_id: str) -> bool:
+def _granted(key: TrustedKey, instance: dict[str, Any], account_id: str, actor: str | None = None) -> bool:
     if key.role == "operator":
         return True
+    grants, who = key.grants, key.actor
+    if key.role == "issuer":
+        principal = key.principals.get(actor or "")
+        if principal is None:
+            return False
+        grants, who = principal.grants, principal.actor
     names = {a.get("name") for a in instance.get("approvers") or []}
-    if key.actor not in names:
+    if who not in names:
         return False
-    for grant in key.grants:
+    for grant in grants:
         if grant.get("instance_id") != instance.get("instance_id"):
             continue
         accounts = grant.get("accounts")
@@ -232,9 +352,21 @@ def verify_record(
     if key is None:
         raise ApprovalRefused("approval_untrusted", "the signing key is not trusted")
     signature = _unb64(str(record.get("signature_b64")), "signature_b64")
-    if not _ed25519_verify(key.public_key, signature, canonical_json(attestation)):
+    if not _signature_ok(key, signature, canonical_json(attestation)):
         raise ApprovalRefused("approval_untrusted", "bad signature")
-    if attestation.get("actor") != key.actor:
+    actor = str(attestation.get("actor"))
+    if key.role == "issuer":
+        # The facade speaks only for the principals this trust document lists (C6).
+        if attestation.get("issuer") != key.actor:
+            raise ApprovalRefused("approval_forged_author", f"attestation does not name its issuer {key.actor}")
+        principal = key.principals.get(actor)
+        if principal is None:
+            raise ApprovalRefused("approval_forged_author", f"{key.actor} may not attest for {actor!r}")
+        if attestation.get("kind") not in ISSUER_KINDS:
+            raise ApprovalRefused("approval_untrusted", f"an issuer may not sign {attestation.get('kind')!r}")
+        if principal.revoked_at is not None and _parse(principal.revoked_at, "revoked_at") <= now:
+            raise ApprovalRefused("grant_revoked", f"{actor} revoked at {principal.revoked_at} (issuer {key.key_id})")
+    elif actor != key.actor:
         raise ApprovalRefused("approval_forged_author", f"attested actor is not the key's actor ({key.key_id})")
     if key.revoked_at is not None and _parse(key.revoked_at, "revoked_at") <= now:
         raise ApprovalRefused("grant_revoked", f"key {key.key_id} of {key.actor} revoked at {key.revoked_at}")
@@ -242,8 +374,8 @@ def verify_record(
         raise ApprovalRefused("approval_untrusted", "record belongs to another instance")
     target = envelope.get("target")
     account_id = target.get("account_id") if isinstance(target, dict) else None
-    if not _granted(key, instance, str(account_id)):
-        raise ApprovalRefused("grant_missing", f"{key.actor} holds no grant for this instance and account")
+    if not _granted(key, instance, str(account_id), actor):
+        raise ApprovalRefused("grant_missing", f"{actor} holds no grant for this instance and account")
     if attestation.get("kind") not in ("approve", "revoke"):
         raise ApprovalRefused("approval_untrusted", "unknown attestation kind")
     sequence = attestation.get("sequence")
@@ -336,6 +468,101 @@ def _payload_from(envelope: dict[str, Any], caption: str, binding: SocialBinding
         raise ApprovalRefused("approval_mismatch", f"the envelope is not a dispatchable Meta payload: {exc}") from exc
 
 
+def build_import(
+    envelope: dict[str, Any],
+    attestation: dict[str, Any],
+    caption: str,
+    binding: SocialBinding,
+    source: ImportSource,
+    moment: datetime,
+    *,
+    origin: dict[str, object],
+    approval_id: str,
+    approved_by: str,
+) -> tuple[SocialRecord, SocialApproval]:
+    """The ledger row and approval for one verified record (shared by the C3 and page imports).
+
+    `origin` names the import kind and any extra provenance; the envelope digest,
+    key, actor, sequence and route are always recorded. The dispatch window rule
+    is the C3 one (`[slot, expiry)` for an at-slot publish, `[approval,
+    slot - FB_MIN_LEAD)` for a pending Facebook native schedule).
+    """
+    state: SocialState = _STATE_MAP[source.state or "pending"]
+    payload = _payload_from(envelope, caption, binding, source.state or "pending")
+    approved_at = _parse(attestation.get("approved_at"), "approved_at")
+    expires = _parse(envelope.get("expires_utc"), "expires_utc")
+    slot = payload.slot_utc
+    if payload.action == "publish_post":
+        assert slot is not None  # noqa: S101 - MetaPayload enforces it
+        scheduled_at, expires_at = slot, expires
+    elif payload.action == "schedule_post" and state == "pending":
+        assert slot is not None  # noqa: S101 - MetaPayload enforces it
+        scheduled_at, expires_at = approved_at, min(expires, slot - FB_MIN_LEAD)
+    else:
+        scheduled_at, expires_at = approved_at, expires
+    if expires_at <= scheduled_at:
+        if state == "pending":
+            raise ApprovalRefused("approval_expired", "the approval's dispatch window is already closed")
+        expires_at = scheduled_at + timedelta(seconds=1)
+    if state == "pending" and moment >= expires_at:
+        raise ApprovalRefused("approval_expired", "the approval expired before it could be imported")
+    if state in ("scheduled", "published") and not source.remote_id:
+        raise ApprovalRefused("source_incomplete", f"a {state} operation needs the remote id the C3 journal recorded")
+
+    operation_key = _operation_key(envelope)
+    payload_json = payload.model_dump(mode="json")
+    digest = canonical_digest(payload_json)
+    sequence = int(attestation["sequence"])
+    publication_id = f"pub_{digest[:24]}"
+    provenance: dict[str, object] = {
+        "kind": origin["kind"],
+        "envelope_sha256": canonical_digest(envelope),
+        "key_id": attestation.get("key_id"),
+        "actor": attestation.get("actor"),
+        "sequence": sequence,
+        **{k: v for k, v in origin.items() if k != "kind"},
+        "route": envelope.get("route"),
+    }
+    # Kept beside the row, outside every digest: a media issuer re-checks it before signing (rights.py).
+    rights = normalize_rights_evidence(envelope.get("rights_evidence"))
+    if rights is not None:
+        provenance["rights_evidence"] = rights
+    social = SocialRecord(
+        publication_id=publication_id,
+        key=SocialKey(
+            subject_kind=binding.subject_kind,
+            subject_id=binding.subject_id,
+            campaign_id=str(envelope["instance_id"]),
+            post_id=f"{envelope['post_id']}.{envelope['operation']}.{sequence}",
+            account_id=binding.account_id,
+        ),
+        binding_id=binding.binding_id,
+        platform=binding.platform,
+        payload=payload_json,
+        payload_digest=digest,
+        operation=payload.action,
+        format=payload.format,
+        state=state,
+        scheduled_at=scheduled_at,
+        expires_at=expires_at,
+        remote_id=source.remote_id,
+        container_id=source.container_id,
+        adapter=binding.adapter if state != "pending" else None,
+        failure_code=f"imported:{source.state}" if state == "unknown" and source.state else None,
+        intent_id=operation_key,
+        origin=provenance,
+    )
+    approval = SocialApproval(
+        approval_id=approval_id,
+        publication_id=publication_id,
+        payload_digest=digest,
+        binding_id=binding.binding_id,
+        approved_by=approved_by,
+        approved_at=approved_at,
+    )
+    return social, approval
+
+
 async def import_c3_approval(
     store: SocialStore,
     binding: SocialBinding,
@@ -383,77 +610,16 @@ async def import_c3_approval(
             raise ApprovalRefused("approval_revoked", f"revoked by sequence {other_att['sequence']}")
         raise ApprovalRefused("superseded", f"superseded by sequence {other_att['sequence']}")
 
-    state: SocialState = _STATE_MAP[source.state or "pending"]
-    payload = _payload_from(envelope, caption, binding, source.state or "pending")
-    approved_at = _parse(attestation.get("approved_at"), "approved_at")
-    expires = _parse(envelope.get("expires_utc"), "expires_utc")
-    slot = payload.slot_utc
-    if payload.action == "publish_post":
-        assert slot is not None  # noqa: S101 - MetaPayload enforces it
-        scheduled_at, expires_at = slot, expires
-    elif payload.action == "schedule_post" and state == "pending":
-        assert slot is not None  # noqa: S101 - MetaPayload enforces it
-        scheduled_at, expires_at = approved_at, min(expires, slot - FB_MIN_LEAD)
-    else:
-        scheduled_at, expires_at = approved_at, expires
-    if expires_at <= scheduled_at:
-        if state == "pending":
-            raise ApprovalRefused("approval_expired", "the approval's dispatch window is already closed")
-        expires_at = scheduled_at + timedelta(seconds=1)
-    if state == "pending" and moment >= expires_at:
-        raise ApprovalRefused("approval_expired", "the approval expired before it could be imported")
-    if state in ("scheduled", "published") and not source.remote_id:
-        raise ApprovalRefused("source_incomplete", f"a {state} operation needs the remote id the C3 journal recorded")
-
-    payload_json = payload.model_dump(mode="json")
-    digest = canonical_digest(payload_json)
-    sequence = int(attestation["sequence"])
-    publication_id = f"pub_{digest[:24]}"
-    origin: dict[str, object] = {
-        "kind": "c3-approval",
-        "envelope_sha256": canonical_digest(envelope),
-        "key_id": attestation.get("key_id"),
-        "actor": attestation.get("actor"),
-        "sequence": sequence,
-        "source_state": source.state,
-        "route": envelope.get("route"),
-    }
-    # Kept beside the row, outside every digest: a media issuer re-checks it before signing (rights.py).
-    rights = normalize_rights_evidence(envelope.get("rights_evidence"))
-    if rights is not None:
-        origin["rights_evidence"] = rights
-    social = SocialRecord(
-        publication_id=publication_id,
-        key=SocialKey(
-            subject_kind=binding.subject_kind,
-            subject_id=binding.subject_id,
-            campaign_id=str(envelope["instance_id"]),
-            post_id=f"{envelope['post_id']}.{envelope['operation']}.{sequence}",
-            account_id=binding.account_id,
-        ),
-        binding_id=binding.binding_id,
-        platform=binding.platform,
-        payload=payload_json,
-        payload_digest=digest,
-        operation=payload.action,
-        format=payload.format,
-        state=state,
-        scheduled_at=scheduled_at,
-        expires_at=expires_at,
-        remote_id=source.remote_id,
-        container_id=source.container_id,
-        adapter=binding.adapter if state != "pending" else None,
-        failure_code=f"imported:{source.state}" if state == "unknown" and source.state else None,
-        intent_id=operation_key,
-        origin=origin,
-    )
-    approval = SocialApproval(
+    social, approval = build_import(
+        envelope,
+        attestation,
+        caption,
+        binding,
+        source,
+        moment,
+        origin={"kind": "c3-approval", "source_state": source.state},
         approval_id=f"c3_{canonical_digest(envelope)[:32]}",
-        publication_id=publication_id,
-        payload_digest=digest,
-        binding_id=binding.binding_id,
         approved_by=f"{attestation.get('actor')} ({attestation.get('key_id')})",
-        approved_at=approved_at,
     )
     return await store.import_intent(social, approval, actor=actor, at=moment)
 

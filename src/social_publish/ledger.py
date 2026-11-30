@@ -17,8 +17,9 @@ approval of the same intent replaces an old row only while that row is still
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Protocol, runtime_checkable
+from typing import Protocol, cast, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -30,6 +31,9 @@ __all__ = [
     "ImportOutcome",
     "InMemorySocialStore",
     "LIVE_STATES",
+    "PAGE_ORIGIN_KIND",
+    "check_page_import",
+    "decide_page_import",
     "SocialApproval",
     "SocialEvent",
     "SocialGrant",
@@ -158,6 +162,16 @@ class SocialStore(Protocol):
         self, record: SocialRecord, approval: SocialApproval, *, actor: str, at: datetime
     ) -> ImportOutcome: ...
 
+    async def import_page_intent(
+        self, record: SocialRecord, approval: SocialApproval, *, actor: str, at: datetime
+    ) -> ImportOutcome:
+        """Import a review-page approval (`page_approval`). The runtime role may call this one.
+
+        Same rule as `import_intent` plus `check_page_import` and `decide_page_import`;
+        on Postgres it is the SECURITY DEFINER function of migration 0010.
+        """
+        ...
+
     async def get(self, publication_id: str) -> SocialRecord | None: ...
 
     async def live_for_intent(self, intent_id: str) -> SocialRecord | None: ...
@@ -227,6 +241,81 @@ def decide_import(
     return None, None
 
 
+#: `origin.kind` of a review-page import (`page_approval.PAGE_ORIGIN`).
+PAGE_ORIGIN_KIND = "facade-page"
+
+
+def _sequence(row: SocialRecord) -> int | None:
+    value = (row.origin or {}).get("sequence")
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def check_page_import(record: SocialRecord, approval: SocialApproval, binding: SocialBinding | None) -> None:
+    """The shape a review-page import must have; mirrors `import_page_approval` (0010).
+
+    Pending, text-only, page origin, ids derived from the digests, one Meta
+    binding whose platform, account and native id match. Anything else is not a
+    page import, whoever asks.
+    """
+    origin = record.origin or {}
+    payload = record.payload
+    envelope_sha = str(origin.get("envelope_sha256") or "")
+    sequence, seq = origin.get("sequence"), origin.get("facade_seq")
+    problems = [
+        origin.get("kind") != PAGE_ORIGIN_KIND,
+        record.state != "pending",
+        any(v is not None for v in (record.remote_id, record.container_id, record.adapter, record.failure_code)),
+        payload.get("action") not in ("schedule_post", "publish_post"),
+        bool(payload.get("media")),
+        len(envelope_sha) != 64,
+        payload.get("envelope_sha256") != envelope_sha,
+        record.publication_id != f"pub_{record.payload_digest[:24]}",
+        approval.approval_id != f"page_{envelope_sha[:32]}",
+        approval.publication_id != record.publication_id,
+        approval.payload_digest != record.payload_digest,
+        approval.binding_id != record.binding_id,
+        not isinstance(sequence, int) or isinstance(sequence, bool) or sequence < 1,
+        not isinstance(seq, int) or isinstance(seq, bool) or seq < 1,
+        not str(origin.get("actor") or "").startswith("entra:"),
+        approval.approved_by != f"{origin.get('actor')} via {origin.get('issuer')} ({origin.get('key_id')})",
+        record.intent_id is None
+        or record.key.post_id != ".".join((*record.intent_id.split("/")[2:4], str(sequence)))
+        or record.key.campaign_id != record.intent_id.split("/")[0]
+        or record.intent_id.split("/")[1] != record.key.account_id,
+    ]
+    if any(problems):
+        raise ApprovalRefused("not_a_page_import", "the row is not a pending text-only review-page import")
+    account: object = payload.get("account")
+    native = cast("dict[str, object]", account).get("native_account_id") if isinstance(account, dict) else None
+    if (
+        binding is None
+        or binding.platform not in ("facebook_page", "instagram_professional")
+        or binding.platform != record.platform
+        or binding.platform != payload.get("platform")
+        or binding.account_id != record.key.account_id
+        or binding.native_account_id != native
+        or (binding.subject_kind, binding.subject_id) != (record.key.subject_kind, record.key.subject_id)
+    ):
+        raise ApprovalRefused("binding_mismatch", "the page import does not match its binding")
+
+
+def decide_page_import(
+    existing: list[SocialRecord], record: SocialRecord
+) -> tuple[SocialRecord | None, SocialRecord | None]:
+    """`decide_import`, plus: a lower or equal sequence never replaces a row of its operation."""
+    for row in existing:
+        if row.payload_digest == record.payload_digest:
+            return row, None
+    mine = _sequence(record) or 0
+    for row in existing:
+        theirs = _sequence(row)
+        if theirs is not None and theirs >= mine:
+            raise ApprovalRefused(
+                "superseded", f"intent {record.intent_id} already holds sequence {theirs} ({row.publication_id})"
+            )
+    return decide_import(existing, record)
+
+
 class InMemorySocialStore:
     """A complete, correct, process-local store with the Postgres store's rules.
 
@@ -246,34 +335,54 @@ class InMemorySocialStore:
         self, record: SocialRecord, approval: SocialApproval, *, actor: str, at: datetime
     ) -> ImportOutcome:
         async with self._lock:
-            existing = [r for r in self._records.values() if r.intent_id == record.intent_id]
-            same, supersede = decide_import(existing, record)
-            if same is not None:
-                return ImportOutcome(record=same, created=False)
-            for row in self._records.values():
-                if row.key == record.key and row.payload_digest != record.payload_digest:
-                    raise ApprovalRefused("approval_conflict", f"natural key {record.key} holds another digest")
-            superseded: str | None = None
-            if supersede is not None:
-                self._records[supersede.publication_id] = supersede.model_copy(
-                    update={"state": "cancelled", "failure_code": "superseded", "updated_at": at}
-                )
-                self._events.append(
-                    SocialEvent(publication_id=supersede.publication_id, at=at, kind="superseded", actor=actor)
-                )
-                superseded = supersede.publication_id
-            self._records[record.publication_id] = record
-            self._approvals[record.publication_id] = approval
-            self._events.append(
-                SocialEvent(
-                    publication_id=record.publication_id,
-                    at=at,
-                    kind="imported",
-                    actor=actor,
-                    detail={"state": record.state, "intent_id": record.intent_id},
-                )
+            return self._import_locked(record, approval, actor=actor, at=at, decide=decide_import)
+
+    def _import_locked(
+        self,
+        record: SocialRecord,
+        approval: SocialApproval,
+        *,
+        actor: str,
+        at: datetime,
+        decide: Callable[[list[SocialRecord], SocialRecord], tuple[SocialRecord | None, SocialRecord | None]],
+    ) -> ImportOutcome:
+        existing = [r for r in self._records.values() if r.intent_id == record.intent_id]
+        same, supersede = decide(existing, record)
+        if same is not None:
+            return ImportOutcome(record=same, created=False)
+        for row in self._records.values():
+            if row.key == record.key and row.payload_digest != record.payload_digest:
+                raise ApprovalRefused("approval_conflict", f"natural key {record.key} holds another digest")
+        superseded: str | None = None
+        if supersede is not None:
+            self._records[supersede.publication_id] = supersede.model_copy(
+                update={"state": "cancelled", "failure_code": "superseded", "updated_at": at}
             )
-            return ImportOutcome(record=record, created=True, superseded=superseded)
+            self._events.append(
+                SocialEvent(publication_id=supersede.publication_id, at=at, kind="superseded", actor=actor)
+            )
+            superseded = supersede.publication_id
+        self._records[record.publication_id] = record
+        self._approvals[record.publication_id] = approval
+        self._events.append(
+            SocialEvent(
+                publication_id=record.publication_id,
+                at=at,
+                kind="imported",
+                actor=actor,
+                detail={"state": record.state, "intent_id": record.intent_id},
+            )
+        )
+        return ImportOutcome(record=record, created=True, superseded=superseded)
+
+    async def import_page_intent(
+        self, record: SocialRecord, approval: SocialApproval, *, actor: str, at: datetime
+    ) -> ImportOutcome:
+        check_page_import(record, approval, self.bindings.get(record.binding_id))
+        if record.expires_at <= at:
+            raise ApprovalRefused("approval_expired", "the approval expired before it could be imported")
+        async with self._lock:
+            return self._import_locked(record, approval, actor=actor, at=at, decide=decide_page_import)
 
     async def get(self, publication_id: str) -> SocialRecord | None:
         return self._records.get(publication_id)
