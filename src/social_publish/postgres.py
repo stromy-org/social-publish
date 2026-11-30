@@ -41,7 +41,15 @@ from .tokens import MetaTokenEvidence
 if TYPE_CHECKING:  # pragma: no cover - typing only
     import asyncpg
 
-__all__ = ["META_COMMISSIONING_MIGRATION", "PostgresSocialBindingStore", "PostgresSocialStore", "SOCIAL_MIGRATION"]
+__all__ = [
+    "META_COMMISSIONING_MIGRATION",
+    "PAGE_IMPORT_MIGRATION",
+    "PostgresPageCursorStore",
+    "PostgresPageFeed",
+    "PostgresSocialBindingStore",
+    "PostgresSocialStore",
+    "SOCIAL_MIGRATION",
+]
 
 #: The migration that admits Meta rows. Meta dispatch refuses to start below it.
 SOCIAL_MIGRATION = "0006_social_platforms"
@@ -49,6 +57,10 @@ SOCIAL_MIGRATION = "0006_social_platforms"
 META_COMMISSIONING_MIGRATION = "0007_meta_commissioning"
 
 _SELECT = "SELECT * FROM linkedin_publish.publications"
+#: Review-page imports and their feed cursor (ORG-PLAN-652 C6b).
+PAGE_IMPORT_MIGRATION = "0010_page_approval_import"
+#: The refusal prefix `import_page_approval` raises with.
+_PAGE_IMPORT = "page_import:"
 
 
 def _json(value: Any) -> Any:
@@ -229,6 +241,72 @@ class PostgresSocialStore:
                 if row["payload_digest"] == record.payload_digest:
                     return ImportOutcome(record=_as_social(row), created=False)
             raise ApprovalRefused("approval_conflict", "another approval owns this intent or natural key") from exc
+
+    async def import_page_intent(
+        self, record: SocialRecord, approval: SocialApproval, *, actor: str, at: datetime
+    ) -> ImportOutcome:
+        """Import through `linkedin_publish.import_page_approval` (0010): the runtime role may call it.
+
+        The function owns the shape rules and the import decision; a refusal comes
+        back as `page_import:<code>` and is raised as `ApprovalRefused(<code>)`.
+        """
+        import asyncpg as driver
+
+        publication = {
+            "publication_id": record.publication_id,
+            "subject_kind": record.key.subject_kind,
+            "subject_id": record.key.subject_id,
+            "campaign_id": record.key.campaign_id,
+            "post_id": record.key.post_id,
+            "account_id": record.key.account_id,
+            "binding_id": record.binding_id,
+            "platform": record.platform,
+            "payload_digest": record.payload_digest,
+            "draft": record.payload,
+            "operation": record.operation,
+            "state": record.state,
+            "scheduled_at": record.scheduled_at.isoformat(),
+            "expires_at": record.expires_at.isoformat(),
+            "remote_id": record.remote_id,
+            "container_id": record.container_id,
+            "adapter": record.adapter,
+            "failure_code": record.failure_code,
+            "intent_id": record.intent_id,
+            "origin": record.origin,
+        }
+        approval_doc = {
+            "approval_id": approval.approval_id,
+            "publication_id": approval.publication_id,
+            "payload_digest": approval.payload_digest,
+            "binding_id": approval.binding_id,
+            "approved_by": approval.approved_by,
+            "approved_at": approval.approved_at.isoformat(),
+        }
+        try:
+            answer = await self._pool.fetchval(
+                "SELECT linkedin_publish.import_page_approval($1::jsonb, $2::jsonb, $3)",
+                json.dumps(publication),
+                json.dumps(approval_doc),
+                actor,
+            )
+        except driver.exceptions.UniqueViolationError as exc:
+            # A concurrent import won the race. Same payload: it is the owner.
+            again = await self._pool.fetchrow(
+                f"{_SELECT} WHERE intent_id = $1 AND payload_digest = $2", record.intent_id, record.payload_digest
+            )
+            if again is not None:
+                return ImportOutcome(record=_as_social(again), created=False)
+            raise ApprovalRefused("approval_conflict", "another approval owns this intent or natural key") from exc
+        except driver.PostgresError as exc:
+            message = str(getattr(exc, "message", "") or exc)
+            if message.startswith(_PAGE_IMPORT):
+                raise ApprovalRefused(message[len(_PAGE_IMPORT) :], "refused by import_page_approval") from exc
+            raise
+        result = _json(answer)
+        row = await self.get(str(result["publication_id"]))
+        if row is None:  # pragma: no cover - the function just returned it
+            raise StoreConflict("import_page_approval returned a publication that does not exist")
+        return ImportOutcome(record=row, created=bool(result["created"]), superseded=result.get("superseded"))
 
     async def get(self, publication_id: str) -> SocialRecord | None:
         row = await self._pool.fetchrow(f"{_SELECT} WHERE publication_id = $1", publication_id)
@@ -641,3 +719,56 @@ class PostgresSocialBindingStore:
                 json.dumps(others + [c.model_dump(mode="json") for c in target.capabilities]),
             )
         return _as_binding(written)
+
+
+class PostgresPageCursorStore:
+    """The job's position in the facade's decision feed (`page_import_cursors`, 0010)."""
+
+    def __init__(self, pool: asyncpg.Pool) -> None:
+        self._pool = pool
+
+    async def get_cursor(self, scope: str, instance_id: str, binding_id: str) -> int:
+        value = await self._pool.fetchval(
+            "SELECT after_seq FROM linkedin_publish.page_import_cursors "
+            "WHERE scope = $1 AND instance_id = $2 AND binding_id = $3",
+            scope,
+            instance_id,
+            binding_id,
+        )
+        return int(value or 0)
+
+    async def advance_cursor(self, scope: str, instance_id: str, binding_id: str, *, expected: int, to: int) -> bool:
+        """Compare-and-set the cursor forward. False when another walk moved it first."""
+        if to <= expected:
+            return to == expected
+        async with self._pool.acquire() as connection, connection.transaction():
+            await connection.execute(
+                "INSERT INTO linkedin_publish.page_import_cursors (scope, instance_id, binding_id) "
+                "VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+                scope,
+                instance_id,
+                binding_id,
+            )
+            moved = await connection.fetchval(
+                "UPDATE linkedin_publish.page_import_cursors SET after_seq = $5, updated_at = now() "
+                "WHERE scope = $1 AND instance_id = $2 AND binding_id = $3 AND after_seq = $4 RETURNING after_seq",
+                scope,
+                instance_id,
+                binding_id,
+                expected,
+                to,
+            )
+        return moved is not None
+
+
+class PostgresPageFeed:
+    """Reads the facade's chain v4 feed function (the publisher role's only door to its store)."""
+
+    def __init__(self, pool: asyncpg.Pool) -> None:
+        self._pool = pool
+
+    async def after(self, scope: str, instance_id: str, after_seq: int) -> object:
+        value = await self._pool.fetchval(
+            "SELECT public.social_review_publisher_feed($1, $2, $3)", scope, instance_id, int(after_seq)
+        )
+        return _json(value)

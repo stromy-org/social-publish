@@ -83,6 +83,18 @@ from social_publish.linkedin import LinkedInClient, PublicationService  # the sa
   or a sent or unknown attempt never becomes fresh work; importing the same
   approval twice returns the same row. The C3 publisher must be paused for the
   binding first (`source_not_quiesced` otherwise).
+- **Review-page approvals (v0.14.0, ORG-PLAN-652 C6b).** `pull_page_approvals`
+  walks the review facade's decision feed (`public.social_review_publisher_feed`,
+  the facade's chain v4) from a durable per-binding cursor and imports each
+  approval with `import_page_approval`: the record must verify against an
+  `alg: ES256` `issuer` trust entry (public JWK only; the attested actor is one
+  of the Entra principals it lists, not revoked, granted this instance and
+  account), the facade must still grant that approver the account, the caption
+  bytes must reproduce the digest and the window must be open. Text posts only.
+  One approval imports once per (operation, sequence); a lower or equal
+  sequence never replaces a row. The runtime role imports through
+  `linkedin_publish.import_page_approval` (migration 0010) and keeps no INSERT
+  on `publications` or `approvals`. `write=False` previews without writing.
 - **Rollback switch:** `PostgresSocialBindingStore.disable_platform(...)` turns
   Meta publishing off. Ticks still expire, recover leases, read back schedules
   and reconcile unknowns; they send nothing.
@@ -440,6 +452,22 @@ commissioner UPDATE on exactly `remote_id` and `container_id` so a commissioned
 Meta canary records its receipt. No other role changes. Upgrade from a populated
 0006 ledger, a failed 0007 rolling back whole, a retry, both readers and the
 canary under the real roles are in `tests/integration/test_meta_commissioning.py`.
+
+Migration **0010** (v0.14.0, ORG-PLAN-652 C6b) lets the hosted job import an
+approval made on the review facade's signed-in page without the writer role.
+`import_page_approval(publication, approval, actor)` is a SECURITY DEFINER
+function, EXECUTE to the runtime and writer roles. It accepts only a pending,
+text-only row whose `origin.kind` is `facade-page`, whose publication and
+approval ids are derived from its payload and envelope digests, and whose
+binding is a Meta binding with the same platform, account and native id. It
+applies the import rule under an advisory lock of the intent: the same digest
+returns the existing row, a lower or equal sequence is refused (`superseded`), a
+newer one replaces only a pending row. `page_import_cursors` keeps the job's
+position in the facade's feed per (scope, instance, binding) and only moves
+forward. No table grant on `publications` or `approvals` changes. PostgreSQL
+cannot verify ES256, so `social_publish.page_approval` verifies the record
+before calling it. Role refusals, the shape rules, concurrency and the feed walk
+are in `tests/integration/test_page_import.py`.
 
 ## Releases
 
