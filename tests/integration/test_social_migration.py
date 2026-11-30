@@ -188,6 +188,7 @@ async def test_a_populated_ledger_upgrades_and_old_readers_still_read_it(pool, m
             "0008_publication_removed",
             "0009_repost_confirmation",
             "0010_page_approval_import",
+            "0011_interactive_drafts",
         ]
         await assert_linkedin_intact(db, before)
         row = await db.fetchrow("SELECT platform FROM linkedin_publish.account_bindings")
@@ -234,6 +235,7 @@ async def test_a_failed_0006_rolls_back_whole_and_a_retry_applies(pool, monkeypa
             "0008_publication_removed",
             "0009_repost_confirmation",
             "0010_page_approval_import",
+            "0011_interactive_drafts",
         ]
         await assert_linkedin_intact(db, before)
         # Re-running the file body itself is harmless: every statement is idempotent.

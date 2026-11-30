@@ -14,7 +14,7 @@ from tests.conftest import NOW, PDF_SHA, PERSON, PNG_SHA, FakeAssetReader, bindi
 
 pytestmark = pytest.mark.contract
 
-SIGNED_UPLOAD = "https://upload.linkedin.test/rest/put?sig=abc"
+SIGNED_UPLOAD = "https://www.linkedin.com/rest/put?sig=abc"
 POST_URN = "urn:li:share:7200000000000000000"
 
 REST_BINDING = dict(adapter="rest_posts")
@@ -112,7 +112,7 @@ async def test_an_image_post_uses_the_rest_image_urn_space(
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/rest/images":
             return httpx.Response(200, json={"value": {"uploadUrl": SIGNED_UPLOAD, "image": image_urn}})
-        if request.url.host == "upload.linkedin.test":
+        if request.url.host == "www.linkedin.com":
             return httpx.Response(201)
         return created(request)
 
@@ -149,7 +149,7 @@ async def test_a_document_post_uses_the_rest_document_urn_space(
             return httpx.Response(
                 200, json={"value": {"uploadUrl": SIGNED_UPLOAD, "document": document_urn}}
             )
-        if request.url.host == "upload.linkedin.test":
+        if request.url.host == "www.linkedin.com":
             return httpx.Response(201)
         return created(request)
 
@@ -184,7 +184,7 @@ async def test_the_signed_rest_upload_never_receives_the_member_token(
             return httpx.Response(
                 200, json={"value": {"uploadUrl": SIGNED_UPLOAD, "image": "urn:li:image:X"}}
             )
-        if request.url.host == "upload.linkedin.test":
+        if request.url.host == "www.linkedin.com":
             upload_headers.update(dict(request.headers))
             return httpx.Response(201)
         return created(request)
@@ -211,7 +211,7 @@ async def test_an_article_thumbnail_is_an_uploaded_image_urn(
             return httpx.Response(
                 200, json={"value": {"uploadUrl": SIGNED_UPLOAD, "image": "urn:li:image:T"}}
             )
-        if request.url.host == "upload.linkedin.test":
+        if request.url.host == "www.linkedin.com":
             return httpx.Response(201)
         return created(request)
 
@@ -263,7 +263,7 @@ async def test_no_polling_loop_is_built_around_upload_status(
             return httpx.Response(
                 200, json={"value": {"uploadUrl": SIGNED_UPLOAD, "image": "urn:li:image:X"}}
             )
-        if request.url.host == "upload.linkedin.test":
+        if request.url.host == "www.linkedin.com":
             return httpx.Response(201)
         return created(request)
 

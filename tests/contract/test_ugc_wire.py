@@ -18,7 +18,7 @@ from tests.conftest import NOW, PERSON, PNG_SHA, FakeAssetReader, binding, make_
 
 pytestmark = pytest.mark.contract
 
-SIGNED_UPLOAD = "https://upload.linkedin.test/media/put?sig=abc"
+SIGNED_UPLOAD = "https://www.linkedin.com/media/put?sig=abc"
 POST_URN = "urn:li:share:7100000000000000000"
 
 
@@ -79,7 +79,7 @@ async def test_an_image_post_registers_uploads_and_references_a_digitalmediaasse
                     }
                 },
             )
-        if request.url.host == "upload.linkedin.test":
+        if request.url.host == "www.linkedin.com":
             return httpx.Response(201)
         return created(request)
 

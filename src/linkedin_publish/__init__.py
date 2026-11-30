@@ -76,7 +76,7 @@ from .store import (
     StoreConflict,
 )
 
-__version__ = "0.14.2"
+__version__ = "0.15.0"
 
 __all__ = [
     "fetch_share_statistics",
