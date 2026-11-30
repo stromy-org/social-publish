@@ -182,7 +182,8 @@ async def test_a_populated_ledger_upgrades_and_old_readers_still_read_it(pool, m
     async with scratch(pool, monkeypatch, upto=start) as (target, db):
         before = await populate_linkedin(db)
         applied = await pg.apply_migrations(target, applied_by="pytest")
-        assert applied[-5:] == [
+        assert applied == [
+            *(["0005_token_health"] if start == "0004_roles_read_schema_version" else []),
             SOCIAL,
             META,
             "0008_publication_removed",
