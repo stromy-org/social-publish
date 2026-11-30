@@ -47,7 +47,7 @@ pytestmark = pytest.mark.contract
 
 POST_URN = "urn:li:share:7300000000000000000"
 DOCUMENT_URN = "urn:li:document:D5510AQFx87994pYx0Q"
-SIGNED_UPLOAD = "https://upload.linkedin.test/dms-uploads/D5510AQ?sig=abc"
+SIGNED_UPLOAD = "https://www.linkedin.com/dms-uploads/D5510AQ?sig=abc"
 API = "https://api.linkedin.test"
 
 #: A commissioned CMA binding: the person may also author as ORG, and every
@@ -82,7 +82,7 @@ def documents_api(request: httpx.Request) -> httpx.Response:
             200,
             json={"value": {"uploadUrlExpiresAt": 1650567510704, "uploadUrl": SIGNED_UPLOAD, "document": DOCUMENT_URN}},
         )
-    if request.url.host == "upload.linkedin.test":
+    if request.url.host == "www.linkedin.com":
         return httpx.Response(201)
     return created(request)
 

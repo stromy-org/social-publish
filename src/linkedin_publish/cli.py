@@ -211,9 +211,13 @@ async def _budget_store(dsn: str) -> AsyncIterator[BudgetStore]:
         await pool.close()
 
 
-async def _load_publication(dsn: str, publication_id: str) -> PublicationRecord:
+async def _load_publication(dsn: str, publication_id: str, *, include_drafts: bool = False) -> PublicationRecord:
+    from .postgres import PostgresPublicationStore
+
     async with _publication_store(dsn) as store:
         record = await store.get_publication(publication_id)
+        if record is None and include_drafts and isinstance(store, PostgresPublicationStore):
+            record = await store.get_draft(publication_id)
     if record is None:
         click.echo(f"ABORT: no publication {publication_id} in the ledger.", err=True)
         sys.exit(1)
@@ -1240,7 +1244,7 @@ def approval_record(
     the digest you pass must equal the stored one. A mismatch aborts — it means
     what you reviewed is not what is stored.
     """
-    record = asyncio.run(_load_publication(dsn, publication_id))
+    record = asyncio.run(_load_publication(dsn, publication_id, include_drafts=True))
     _show_stored(record)
     _require_match(record, binding_id=binding_id, expected_digest=expected_digest)
 
@@ -1256,8 +1260,13 @@ def approval_record(
     )
 
     async def write() -> None:
+        from .postgres import PostgresPublicationStore
+
         async with _publication_store(dsn) as store:
-            await store.put_approval(approval_row)
+            if isinstance(store, PostgresPublicationStore) and await store.get_publication(publication_id) is None:
+                await store.approve_draft(approval_row)
+            else:
+                await store.put_approval(approval_row)
 
     asyncio.run(write())
     click.echo(f"approved {approval_row.approval_id}")

@@ -41,6 +41,7 @@ from .bindings import (
 from .exceptions import DependencyError
 from .health import ObservationCacheUnavailable, sanitize
 from .limits import BudgetKey, QuotaExhausted
+from .manifest import ManifestEntry, PublishManifest
 from .models import AccountBinding, Capability
 from .store import (
     ApprovalRecord,
@@ -129,9 +130,7 @@ async def apply_migrations(
         )
         recorded = {
             row["version"]: row["checksum"]
-            for row in await connection.fetch(
-                "SELECT version, checksum FROM linkedin_publish.schema_migrations"
-            )
+            for row in await connection.fetch("SELECT version, checksum FROM linkedin_publish.schema_migrations")
         }
 
         for path in migration_files():
@@ -162,9 +161,7 @@ async def apply_migrations(
 
 async def check_compatible(pool: asyncpg.Pool) -> None:
     """Assert the schema is at or past `REQUIRED_MIGRATION`. Issues no DDL."""
-    row = await pool.fetchrow(
-        "SELECT max(version) AS version FROM linkedin_publish.schema_migrations"
-    )
+    row = await pool.fetchrow("SELECT max(version) AS version FROM linkedin_publish.schema_migrations")
     current = row["version"] if row else None
     if current is None or current < REQUIRED_MIGRATION:
         raise StoreConflict(
@@ -237,60 +234,164 @@ _UPDATABLE = frozenset(
 )
 
 
+def _draft_record(binding: AccountBinding, campaign_id: str, entry: ManifestEntry) -> PublicationRecord:
+    if entry.binding_id != binding.binding_id or not binding.may_author(entry.author_urn):
+        raise StoreConflict("the draft does not belong to this binding and author")
+    digest = entry.digest()
+    return PublicationRecord(
+        publication_id=f"pub_{digest[:24]}",
+        key=PublicationKey(
+            subject_kind=binding.subject_kind,
+            subject_id=binding.subject_id,
+            campaign_id=campaign_id,
+            post_id=entry.post_id,
+            account_id=binding.account_id,
+        ),
+        binding_id=binding.binding_id,
+        payload_digest=digest,
+        draft=entry.as_draft(),
+        scheduled_at=entry.scheduled_utc(),
+        expires_at=entry.expires_utc(),
+    )
+
+
+async def _read_draft(connection: Any, publication_id: str) -> PublicationRecord | None:
+    row = await connection.fetchrow(
+        "SELECT * FROM linkedin_publish.interactive_drafts WHERE publication_id=$1", publication_id
+    )
+    if row is None:
+        return None
+    binding = await PostgresBindingStore(connection).get(row["binding_id"])
+    if binding is None:
+        raise StoreConflict("the draft binding is unavailable")
+    entry = ManifestEntry.model_validate_json(row["entry"])
+    record = _draft_record(binding, row["campaign_id"], entry)
+    if record.publication_id != publication_id or row["post_id"] != entry.post_id:
+        raise StoreConflict("stored draft identity differs from its canonical content")
+    return record.model_copy(update={"created_at": row["created_at"], "updated_at": row["created_at"]})
+
+
+async def _find_by_key(connection: Any, key: PublicationKey) -> PublicationRecord | None:
+    row = await connection.fetchrow(
+        f"{_SELECT} WHERE subject_kind=$1 AND subject_id=$2 AND campaign_id=$3 AND post_id=$4 AND account_id=$5",
+        key.subject_kind,
+        key.subject_id,
+        key.campaign_id,
+        key.post_id,
+        key.account_id,
+    )
+    return _as_record(row) if row else None
+
+
+async def _upsert_publication(connection: Any, record: PublicationRecord) -> PublicationRecord:
+    existing = await _find_by_key(connection, record.key)
+    if existing is not None:
+        if existing.payload_digest != record.payload_digest:
+            raise StoreConflict(
+                f"publication key {record.key} already exists with a different payload digest; "
+                "a revised payload needs a new publication id and its own approval"
+            )
+        return existing
+    row = await connection.fetchrow(
+        """
+        INSERT INTO linkedin_publish.publications (
+            publication_id, subject_kind, subject_id, campaign_id, post_id, account_id,
+            binding_id, payload_digest, draft, state, scheduled_at, expires_at, replaces
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13)
+        RETURNING *
+        """,
+        record.publication_id,
+        record.key.subject_kind,
+        record.key.subject_id,
+        record.key.campaign_id,
+        record.key.post_id,
+        record.key.account_id,
+        record.binding_id,
+        record.payload_digest,
+        record.draft.model_dump_json(),
+        record.state,
+        record.scheduled_at,
+        record.expires_at,
+        record.replaces,
+    )
+    return _as_record(row)
+
+
+async def _put_approval(connection: Any, approval: ApprovalRecord) -> None:
+    await connection.execute(
+        "INSERT INTO linkedin_publish.approvals "
+        "(approval_id, publication_id, payload_digest, binding_id, approved_by, approved_at) "
+        "VALUES ($1,$2,$3,$4,$5,$6)",
+        approval.approval_id,
+        approval.publication_id,
+        approval.payload_digest,
+        approval.binding_id,
+        approval.approved_by,
+        approval.approved_at,
+    )
+
+
 class PostgresPublicationStore:
     """The durable ledger. Satisfies `PublicationStore`."""
 
     def __init__(self, pool: asyncpg.Pool) -> None:
         self._pool = pool
 
-    async def upsert_publication(self, record: PublicationRecord) -> PublicationRecord:
-        existing = await self.find_by_key(record.key)
-        if existing is not None:
-            if existing.payload_digest != record.payload_digest:
-                raise StoreConflict(
-                    f"publication key {record.key} already exists with a different payload digest; "
-                    "a revised payload needs a new publication id and its own approval"
+    async def stage_manifest(self, binding: AccountBinding, manifest: PublishManifest) -> list[PublicationRecord]:
+        staged: list[PublicationRecord] = []
+        async with self._pool.acquire() as connection, connection.transaction():
+            if not await connection.fetchval("SELECT to_regclass('linkedin_publish.interactive_drafts') IS NOT NULL"):
+                raise StoreConflict("staging requires ledger migration 0011_interactive_drafts")
+            for entry in manifest.publications:
+                record = _draft_record(binding, manifest.campaign_id, entry)
+                await connection.execute(
+                    """INSERT INTO linkedin_publish.interactive_drafts
+                       (publication_id, binding_id, campaign_id, post_id, entry)
+                       VALUES ($1, $2, $3, $4, $5::jsonb) ON CONFLICT DO NOTHING""",
+                    record.publication_id,
+                    binding.binding_id,
+                    manifest.campaign_id,
+                    entry.post_id,
+                    entry.model_dump_json(),
                 )
-            return existing
-        row = await self._pool.fetchrow(
-            """
-            INSERT INTO linkedin_publish.publications (
-                publication_id, subject_kind, subject_id, campaign_id, post_id, account_id,
-                binding_id, payload_digest, draft, state, scheduled_at, expires_at, replaces
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13)
-            RETURNING *
-            """,
-            record.publication_id,
-            record.key.subject_kind,
-            record.key.subject_id,
-            record.key.campaign_id,
-            record.key.post_id,
-            record.key.account_id,
-            record.binding_id,
-            record.payload_digest,
-            record.draft.model_dump_json(),
-            record.state,
-            record.scheduled_at,
-            record.expires_at,
-            record.replaces,
-        )
-        return _as_record(row)
+                stored = await _read_draft(connection, record.publication_id)
+                if stored is None or stored.key != record.key or stored.payload_digest != record.payload_digest:
+                    raise StoreConflict("an existing draft conflicts with this manifest")
+                existing = await _find_by_key(connection, record.key)
+                if existing is not None and existing.payload_digest != record.payload_digest:
+                    raise StoreConflict("an existing publication conflicts with this draft")
+                staged.append(existing or stored)
+        return staged
+
+    async def get_draft(self, publication_id: str) -> PublicationRecord | None:
+        if not await self._pool.fetchval("SELECT to_regclass('linkedin_publish.interactive_drafts') IS NOT NULL"):
+            return None
+        return await _read_draft(self._pool, publication_id)
+
+    async def approve_draft(self, approval: ApprovalRecord) -> None:
+        async with self._pool.acquire() as connection, connection.transaction():
+            await connection.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", approval.publication_id)
+            draft = await _read_draft(connection, approval.publication_id)
+            if (
+                draft is None
+                or draft.binding_id != approval.binding_id
+                or draft.payload_digest != approval.payload_digest
+            ):
+                raise StoreConflict("the staged draft differs from the approved entry")
+            record = await _upsert_publication(connection, draft)
+            if record.state != "pending" or record.publication_id != approval.publication_id:
+                raise StoreConflict("the draft no longer identifies a pending publication")
+            await _put_approval(connection, approval)
+
+    async def upsert_publication(self, record: PublicationRecord) -> PublicationRecord:
+        return await _upsert_publication(self._pool, record)
 
     async def get_publication(self, publication_id: str) -> PublicationRecord | None:
         row = await self._pool.fetchrow(f"{_SELECT} WHERE publication_id = $1", publication_id)
         return _as_record(row) if row else None
 
     async def find_by_key(self, key: PublicationKey) -> PublicationRecord | None:
-        row = await self._pool.fetchrow(
-            f"{_SELECT} WHERE subject_kind=$1 AND subject_id=$2 AND campaign_id=$3 "
-            "AND post_id=$4 AND account_id=$5",
-            key.subject_kind,
-            key.subject_id,
-            key.campaign_id,
-            key.post_id,
-            key.account_id,
-        )
-        return _as_record(row) if row else None
+        return await _find_by_key(self._pool, key)
 
     async def find_due(
         self, *, binding_id: str, campaign_id: str | None, now: datetime, limit: int
@@ -351,9 +452,7 @@ class PostgresPublicationStore:
             *[updates[name] for name in columns],
         )
         if row is None:
-            raise StoreConflict(
-                f"publication {publication_id} is not in {expected_state} for this attempt"
-            )
+            raise StoreConflict(f"publication {publication_id} is not in {expected_state} for this attempt")
         return _as_record(row)
 
     async def append_event(self, event: PublicationEvent) -> None:
@@ -386,29 +485,17 @@ class PostgresPublicationStore:
 
     async def get_approval(self, publication_id: str) -> ApprovalRecord | None:
         row = await self._pool.fetchrow(
-            "SELECT * FROM linkedin_publish.approvals WHERE publication_id = $1 "
-            "ORDER BY approved_at DESC LIMIT 1",
+            "SELECT * FROM linkedin_publish.approvals WHERE publication_id = $1 ORDER BY approved_at DESC LIMIT 1",
             publication_id,
         )
         return ApprovalRecord.model_validate(dict(row)) if row else None
 
     async def put_approval(self, approval: ApprovalRecord) -> None:
-        await self._pool.execute(
-            "INSERT INTO linkedin_publish.approvals "
-            "(approval_id, publication_id, payload_digest, binding_id, approved_by, approved_at) "
-            "VALUES ($1,$2,$3,$4,$5,$6)",
-            approval.approval_id,
-            approval.publication_id,
-            approval.payload_digest,
-            approval.binding_id,
-            approval.approved_by,
-            approval.approved_at,
-        )
+        await _put_approval(self._pool, approval)
 
     async def get_grant(self, publication_id: str) -> CommissioningGrant | None:
         row = await self._pool.fetchrow(
-            "SELECT * FROM linkedin_publish.commissioning_grants "
-            "WHERE publication_id = $1 AND consumed_at IS NULL",
+            "SELECT * FROM linkedin_publish.commissioning_grants WHERE publication_id = $1 AND consumed_at IS NULL",
             publication_id,
         )
         return CommissioningGrant.model_validate(dict(row)) if row else None
@@ -449,9 +536,7 @@ def _optional(row: Any, name: str, default: object = None) -> Any:
 
 async def has_migration(pool: asyncpg.Pool, version: str) -> bool:
     """Whether `version` is recorded as applied. Issues no DDL."""
-    row = await pool.fetchrow(
-        "SELECT 1 FROM linkedin_publish.schema_migrations WHERE version = $1", version
-    )
+    row = await pool.fetchrow("SELECT 1 FROM linkedin_publish.schema_migrations WHERE version = $1", version)
     return row is not None
 
 
@@ -690,8 +775,7 @@ class PostgresObservationCache:
             return await getattr(self._pool, method)(query, *args)
         except (asyncpg.exceptions.UndefinedTableError, asyncpg.exceptions.InsufficientPrivilegeError) as exc:
             raise ObservationCacheUnavailable(
-                f"token_observations is unavailable ({type(exc).__name__}); "
-                f"apply migration {TOKEN_HEALTH_MIGRATION}"
+                f"token_observations is unavailable ({type(exc).__name__}); apply migration {TOKEN_HEALTH_MIGRATION}"
             ) from exc
 
     async def get(self, binding_id: str, credential_version: str) -> TokenObservation | None:

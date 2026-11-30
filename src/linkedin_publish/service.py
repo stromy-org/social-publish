@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 from .auth import CredentialProvider
+from .bindings import BindingStore
 from .client import LinkedInClient
 from .errors import (
     AuthorForbidden,
@@ -167,6 +168,7 @@ class PublicationService:
         credentials: CredentialProvider,
         *,
         asset_reader: AssetReader | None = None,
+        bindings: BindingStore | None = None,
         lease: timedelta = DEFAULT_LEASE,
         actor: str = "scheduler",
         observations: ObservationCache | None = None,
@@ -180,6 +182,7 @@ class PublicationService:
         self._client = client
         self._credentials = credentials
         self._reader = asset_reader
+        self._bindings = bindings
         self._lease = lease
         self._actor = actor
 
@@ -299,15 +302,19 @@ class PublicationService:
         moment = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
         record = await self._require(publication_id)
 
+        if record.binding_id != binding.binding_id or (
+            record.key.subject_kind,
+            record.key.subject_id,
+            record.key.account_id,
+        ) != (binding.subject_kind, binding.subject_id, binding.account_id):
+            raise AuthorForbidden("publication is unavailable for this account")
         if record.payload_digest != expected_digest:
             raise ValidationFailure(
                 f"publication {publication_id} does not match the expected digest; "
                 "the stored payload has been revised and needs fresh approval"
             )
         if record.state in {"published", "unknown"}:
-            raise ValidationFailure(
-                f"publication {publication_id} is already {record.state}; it is never replayed"
-            )
+            raise ValidationFailure(f"publication {publication_id} is already {record.state}; it is never replayed")
 
         attempt_token = secrets.token_urlsafe(16)
         claimed = await self._store.compare_and_set(
@@ -325,6 +332,18 @@ class PublicationService:
 
         # --- every gate, re-read at the last possible moment -----------------
         try:
+            if self._bindings is not None:
+                current = await self._bindings.get(binding.binding_id)
+                if current is None or (
+                    current.subject_kind,
+                    current.subject_id,
+                    current.account_id,
+                    current.credential_version,
+                ) != (binding.subject_kind, binding.subject_id, binding.account_id, binding.credential_version):
+                    raise AuthorForbidden("the registered account changed before sending")
+                binding = current.model_copy(
+                    update={"publish_enabled": current.publish_enabled and binding.publish_enabled}
+                )
             grant_id, commissioned = await self._authorize_send(claimed, binding, moment)
         except LinkedInPublishError:
             await self._store.compare_and_set(

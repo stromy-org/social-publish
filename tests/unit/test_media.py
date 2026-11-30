@@ -18,7 +18,7 @@ from tests.conftest import JPEG_SHA, PDF_SHA, PNG_BYTES, PNG_SHA, FakeAssetReade
 
 pytestmark = pytest.mark.unit
 
-SIGNED = "https://upload.linkedin.test/v1/put?sig=SECRET-SIGNATURE&exp=123"
+SIGNED = "https://www.linkedin.com/v1/put?sig=SECRET-SIGNATURE&exp=123"
 
 
 def test_media_types_are_sniffed_from_bytes() -> None:
@@ -97,7 +97,7 @@ async def test_an_empty_asset_is_refused() -> None:
 def test_only_https_upload_destinations_are_accepted() -> None:
     assert check_upload_destination(SIGNED) == SIGNED
     with pytest.raises(ValidationFailure, match="must be https"):
-        check_upload_destination("http://upload.linkedin.test/v1/put")
+        check_upload_destination("http://www.linkedin.com/v1/put")
     with pytest.raises(ValidationFailure, match="must be https"):
         check_upload_destination("file:///etc/passwd")
 
@@ -105,7 +105,7 @@ def test_only_https_upload_destinations_are_accepted() -> None:
 def test_a_signed_url_is_redacted_for_logs() -> None:
     redacted = redact_url(SIGNED)
     assert "SECRET-SIGNATURE" not in redacted
-    assert redacted == "https://upload.linkedin.test/v1/put"
+    assert redacted == "https://www.linkedin.com/v1/put"
 
 
 async def test_an_upload_never_follows_a_redirect(reader: FakeAssetReader) -> None:

@@ -33,7 +33,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 
 from .adapters import PostAdapter, RestPostsAdapter, ShareUgcAdapter
-from .adapters.base import PublishOutcome
+from .adapters.base import PublishOutcome, UploadedMedia
 from .analytics import Granularity, fetch_share_statistics
 from .auth import Credentials
 from .cma import require_cma_organization, require_for_author
@@ -242,22 +242,10 @@ class LinkedInClient:
 
         moment = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
 
-        media_urn: str | None = None
+        media_urn = None
         if prepared.asset is not None:
             assert reader is not None and subject_id is not None  # noqa: S101 - established by prepare()
-            await self._reserve(binding, draft, endpoint="register", now=now)
-            await self._reserve(binding, draft, endpoint="upload", now=now)
-            try:
-                if isinstance(draft.media, DocumentDraft):
-                    uploaded = await adapter.upload_document(
-                        credentials, draft.author_urn, reader, subject_id, prepared.asset
-                    )
-                else:
-                    uploaded = await adapter.upload_image(
-                        credentials, draft.author_urn, reader, subject_id, prepared.asset
-                    )
-            except QuotaDeferred as exc:
-                raise _rebase_deferral(exc, moment) from exc
+            uploaded = await self._upload(binding, credentials, draft, reader, subject_id, prepared.asset, moment)
             media_urn = uploaded.urn
 
         await self._reserve(binding, draft, endpoint="create", now=now)
@@ -272,6 +260,34 @@ class LinkedInClient:
             adapter=outcome.adapter,
             published_at=moment,
         )
+
+    async def upload_media(
+        self, binding: AccountBinding, credentials: Credentials, media: ImageDraft | DocumentDraft,
+        *, reader: AssetReader, subject_id: str,
+    ) -> UploadedMedia:
+        """Upload one commissioned attachment without creating a post."""
+        if not binding.publish_enabled or subject_id != binding.subject_id:
+            raise AuthorForbidden("standalone upload is unavailable for this account")
+        draft = PostDraft(author_urn=binding.author_urn, commentary="Media upload", media=media)
+        prepared = await self.prepare(binding, draft, reader=reader, subject_id=subject_id)
+        assert prepared.asset is not None  # noqa: S101 - both accepted media types require an asset
+        return await self._upload(
+            binding, credentials, draft, reader, subject_id, prepared.asset, datetime.now(timezone.utc)
+        )
+
+    async def _upload(
+        self, binding: AccountBinding, credentials: Credentials, draft: PostDraft, reader: AssetReader,
+        subject_id: str, asset: ResolvedAsset, moment: datetime,
+    ) -> UploadedMedia:
+        adapter = self.adapter_for(binding)
+        await self._reserve(binding, draft, endpoint="register", now=moment)
+        await self._reserve(binding, draft, endpoint="upload", now=moment)
+        try:
+            if isinstance(draft.media, DocumentDraft):
+                return await adapter.upload_document(credentials, draft.author_urn, reader, subject_id, asset)
+            return await adapter.upload_image(credentials, draft.author_urn, reader, subject_id, asset)
+        except QuotaDeferred as exc:
+            raise _rebase_deferral(exc, moment) from exc
 
     async def get_post(
         self,

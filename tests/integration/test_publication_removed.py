@@ -49,6 +49,7 @@ async def test_0008_ships_after_0007_and_a_populated_0007_ledger_upgrades(pool, 
             REMOVED,
             "0009_repost_confirmation",
             "0010_page_approval_import",
+            "0011_interactive_drafts",
         ]
         assert await pg.apply_migrations(target, applied_by="pytest") == []  # idempotent
         await db.execute("UPDATE linkedin_publish.publications SET state='removed' WHERE publication_id='pub-live'")

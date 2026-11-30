@@ -162,6 +162,13 @@ def check_upload_destination(url: str) -> str:
         raise ValidationFailure("upload destination must be https")
     if not parsed.hostname:
         raise ValidationFailure("upload destination has no host")
+    if parsed.netloc.lower() not in {
+        "www.linkedin.com",
+        "api.linkedin.com",
+        "www.linkedin.com:443",
+        "api.linkedin.com:443",
+    }:
+        raise ValidationFailure("upload destination is outside the supported LinkedIn origins")
     return url
 
 
