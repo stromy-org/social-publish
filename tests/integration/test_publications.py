@@ -337,6 +337,55 @@ async def test_budget_reservations_are_atomic_across_replicas(pool) -> None:  # 
     assert await store.usage(key) == 3
 
 
+def _reserve_worker(target, barrier, results) -> None:
+    import asyncpg
+
+    from linkedin_publish.limits import BudgetKey, QuotaExhausted
+
+    async def reserve() -> bool:
+        async with asyncpg.create_pool(target, min_size=1, max_size=1) as connections:
+            store = PostgresBudgetStore(connections)
+            barrier.wait(timeout=15)
+            try:
+                await store.reserve([(BudgetKey("member", PERSON, NOW.date()), 2)])
+            except QuotaExhausted:
+                return False
+            return True
+
+    results.put((os.getpid(), asyncio.run(reserve())))
+
+
+async def test_three_processes_get_exactly_two_reservations_at_a_limit_of_two(pool) -> None:  # noqa: ANN001
+    """Independent processes, each with its own pool, race one member/day counter (AC7).
+
+    The guard is the single upsert's WHERE used < limit. Removing it lets all
+    three through, so the test fails without it (negative control, ORG-PLAN-285).
+    """
+    from linkedin_publish.limits import BudgetKey
+    from tests.integration.conftest import dsn
+
+    store = PostgresBudgetStore(pool)
+    ctx = multiprocessing.get_context("spawn")
+    barrier, results = ctx.Barrier(3), ctx.Queue()
+    workers = [ctx.Process(target=_reserve_worker, args=(dsn(), barrier, results)) for _ in range(3)]
+    try:
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(timeout=25)
+            assert worker.exitcode == 0
+        outcomes = dict(results.get(timeout=2) for _ in workers)
+        assert set(outcomes) == {worker.pid for worker in workers}
+        assert sorted(outcomes.values()) == [False, True, True]
+        assert await store.usage(BudgetKey("member", PERSON, NOW.date())) == 2
+    finally:
+        for worker in workers:
+            if worker.is_alive():
+                worker.kill()
+                worker.join()
+        results.close()
+
+
 async def test_a_refused_reservation_rolls_back_its_earlier_counters(pool) -> None:  # noqa: ANN001
     """The third request at a limit of two must not spend the app counter."""
     from linkedin_publish.limits import BudgetKey, QuotaExhausted
