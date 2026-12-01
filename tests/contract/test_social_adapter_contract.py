@@ -277,3 +277,35 @@ async def test_a_binding_claim_on_an_undeclared_format_is_still_refused(platform
     tick = await service.tick(binding, now=NOW, dry_run=False)
 
     assert tick.skipped_capability == 1 and graph.calls == []
+
+
+@pytest.mark.asyncio
+async def test_policy_freeze_withdraws_remote_schedule_and_retries_failed_cancellation() -> None:
+    from social_publish import Refused
+
+    graph = FakeGraph()
+    binding = meta_binding(enabled=(("schedule_post", "text"),))
+    record = record_for(binding, meta_payload(), publication_id="revoked-schedule")
+    store = InMemorySocialStore([binding])
+    await store.import_intent(record, approval_for(record), actor="fixture", at=NOW)
+    service = DispatchService(store, {"meta_graph": adapter(graph)})
+    assert await service.dispatch_one(binding, record.publication_id, now=NOW) == "scheduled"
+
+    async def frozen(*args: object) -> None:
+        raise Refused("policy_frozen", "fixture policy frozen")
+
+    service = DispatchService(store, {"meta_graph": adapter(graph)}, policy_gate=frozen)
+    writes = len(graph.writes())
+    await service.tick(binding, now=NOW, dry_run=True)
+    assert len(graph.writes()) == writes
+    graph.faults["delete"] = ["lost_before"]
+    first = await service.tick(binding, now=NOW, dry_run=False)
+    assert first.failed == 1
+    assert (await store.get(record.publication_id)).failure_code == "cancel_failed"
+    async def active_again(*args: object) -> None:
+        return None
+
+    service = DispatchService(store, {"meta_graph": adapter(graph)}, policy_gate=active_again)
+    second = await service.tick(binding, now=NOW, dry_run=False)
+    assert second.cancelled == 1
+    assert not graph.scheduled

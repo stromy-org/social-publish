@@ -12,6 +12,7 @@ import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import httpx
 import pytest
@@ -28,7 +29,7 @@ ACTOR = "fixture-operator"
 
 
 @pytest.fixture
-def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
+def world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, object]:
     """A registered, DISABLED Facebook binding (all unknown), one approved due canary, a fake Graph."""
     now = datetime.now(UTC)
     binding = meta_binding(publish_enabled=False)
@@ -43,6 +44,26 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
         scheduled_at=now - timedelta(minutes=5),
         expires_at=now + timedelta(hours=1),
     )
+    record = record.model_copy(update={"origin": {"policy_sha256": "b" * 64}})
+    config = tmp_path / "reviewed.json"
+    config.write_text(
+        json.dumps(
+            {
+                "binding_id": binding.binding_id,
+                "platform": "facebook_page",
+                "policy": [
+                    {
+                        "instance_id": record.key.campaign_id,
+                        "decision_ref": "sha256:" + "b" * 64,
+                        "actions": ["schedule_post"],
+                        "status": "active",
+                        "valid_until": (now + timedelta(days=1)).isoformat(),
+                    }
+                ],
+            }
+        )
+    )
+    monkeypatch.setenv("RUN_CONFIG", str(config))
     asyncio.run(ledger.import_intent(record, approval_for(record), actor=ACTOR, at=now))
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -92,6 +113,35 @@ ENABLE = [
     "--evidence", "canary-1",
 ]  # fmt: skip
 INSPECT = ["meta", "inspect", "--binding", "bind-facebook_page"]
+
+
+@pytest.mark.parametrize("kind", ["missing", "frozen", "expired", "revised"])
+def test_facebook_commissioning_reads_current_policy_before_sending(
+    world: dict[str, object], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, kind: str
+) -> None:
+    assert run(*commission(world))[0] == 0
+    policy = {
+        "instance_id": "fixture-brand",
+        "decision_ref": "sha256:" + "a" * 64,
+        "actions": ["schedule_post"],
+        "status": "active",
+        "valid_until": (datetime.now(UTC) + timedelta(days=1)).isoformat(),
+    }
+    if kind == "frozen":
+        policy["status"] = "frozen"
+    if kind == "expired":
+        policy["valid_until"] = "2020-01-01T00:00:00Z"
+    path = tmp_path / "policy.json"
+    if kind != "missing":
+        path.write_text(
+            json.dumps({"binding_id": "bind-facebook_page", "platform": "facebook_page", "policy": [policy]})
+        )
+    monkeypatch.setenv("RUN_CONFIG", str(path))
+    code, out = run(*SEND)
+    expected = {"missing": "policy_unreadable", "frozen": "policy_frozen",
+                "expired": "policy_expired", "revised": "policy_revised"}
+    assert code == 1 and expected[kind] in out
+    assert world["graph"].writes() == []  # type: ignore[attr-defined]
 
 
 def test_the_whole_meta_canary_route(world: dict[str, object]) -> None:

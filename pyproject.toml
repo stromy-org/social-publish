@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "social-publish"
-version = "0.16.0"
+version = "0.16.1"
 description = "Official LinkedIn and Meta organic publishing through a durable, approval-gated publication service"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -12,6 +12,7 @@ license = "MIT"
 authors = [{ name = "William Masquelier", email = "william.masquelier@stromy.com.au" }]
 dependencies = [
     "click>=8.0",
+    "PyYAML>=6.0",
     # Add your runtime dependencies here.
     "httpx>=0.27",
     "pydantic>=2.7",

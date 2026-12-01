@@ -422,6 +422,8 @@ class MetaGraphAdapter:
             return False
         if node.get("is_published") is True:
             raise AlreadyVisible(record.remote_id)
+        if node.get("is_published") is not False:
+            return False
         try:
             await self._write(binding, "DELETE", record.remote_id, {})
         except (Refused, Deferred, OutcomeUnknown):
