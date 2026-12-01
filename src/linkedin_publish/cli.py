@@ -1786,7 +1786,7 @@ def meta_publish_due(binding_id: str, publication_id: str, actor: str, dsn: str,
 
     async def current_policy(binding: Any, record: Any, now: datetime) -> None:
         if binding.platform == "facebook_page":
-            check_facebook_config(os.environ.get("RUN_CONFIG"), binding, record, now)
+            await asyncio.to_thread(check_facebook_config, os.environ.get("RUN_CONFIG"), binding, record, now)
 
     binding = asyncio.run(_load_meta_binding(dsn, binding_id))
 

@@ -144,6 +144,28 @@ def test_facebook_commissioning_reads_current_policy_before_sending(
     assert world["graph"].writes() == []  # type: ignore[attr-defined]
 
 
+def test_remote_policy_is_loaded_after_confirmation(world: dict[str, object], monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+
+    from social_publish import facebook_policy
+
+    calls = []
+
+    def unavailable(args, **kwargs):  # noqa: ANN001, ANN003, ANN202
+        calls.append(args)
+        raise subprocess.TimeoutExpired(args, 15)
+
+    monkeypatch.setattr(facebook_policy.shutil, "which", lambda _: "/fixture/gh")
+    monkeypatch.setattr(facebook_policy.subprocess, "run", unavailable)
+    monkeypatch.setenv("RUN_CONFIG", "github:example/control/config/organic.yaml@main")
+    assert run(*commission(world))[0] == 0
+    assert run(*SEND, stdin="n\n")[0] != 0 and not calls
+    code, out = run(*SEND)
+    assert code == 1 and "policy_unreadable" in out
+    assert calls[0][-1] == "repos/example/control/contents/config/organic.yaml?ref=main"
+    assert world["graph"].writes() == []  # type: ignore[attr-defined]
+
+
 def test_the_whole_meta_canary_route(world: dict[str, object]) -> None:
     code, out = run(*INSPECT, "--record", "--dry-run")
     assert code == 0 and "dry run" in out and binding_of(world).token_observed_at is None

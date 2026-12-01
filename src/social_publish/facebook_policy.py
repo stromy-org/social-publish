@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import os
+import re
+import shutil
+import subprocess
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
@@ -51,12 +55,47 @@ def check_facebook_policy(entries: Sequence[Mapping[str, Any]], record: SocialRe
         raise Refused("policy_revised", "the current policy differs from the signed approval")
 
 
+def _policy_text(source: str) -> str:
+    """Resolve a reviewed GitHub branch at dispatch, even after a long confirmation prompt."""
+    if not source.startswith("github:"):
+        return Path(source).read_text(encoding="utf-8")
+    match = re.fullmatch(r"github:([\w.-]+)/([\w.-]+)/([\w./-]+)@([\w.-]+)", source)
+    if not match or ".." in match.group(3).split("/"):
+        raise Refused("policy_invalid", "invalid GitHub policy source")
+    owner, repo, path, branch = match.groups()
+    gh = shutil.which("gh")
+    if gh is None:
+        raise Refused("policy_unreadable", "the GitHub CLI is unavailable")
+    environment = {
+        key: os.environ[key]
+        for key in ("PATH", "HOME", "GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN")
+        if key in os.environ
+    }
+    response = subprocess.run(  # noqa: S603 - fixed read-only command and validated source
+        [
+            gh,
+            "api",
+            "--hostname",
+            "github.com",
+            "-H",
+            "Accept: application/vnd.github.raw+json",
+            f"repos/{owner}/{repo}/contents/{path}?ref={branch}",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        env=environment,
+    )
+    return response.stdout
+
+
 def check_facebook_config(path: str | None, binding: SocialBinding, record: SocialRecord, now: datetime) -> None:
     if not path:
         raise Refused("policy_missing", "the reviewed Facebook run configuration is required")
     try:
-        config = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, yaml.YAMLError) as exc:
+        config = yaml.safe_load(_policy_text(path))
+    except (OSError, UnicodeError, subprocess.SubprocessError, yaml.YAMLError) as exc:
         raise Refused("policy_unreadable", "cannot read the reviewed Facebook run configuration") from exc
     if not isinstance(config, dict):
         raise Refused("policy_invalid", "the run configuration must be a mapping")
