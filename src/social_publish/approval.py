@@ -523,6 +523,11 @@ def build_import(
         **{k: v for k, v in origin.items() if k != "kind"},
         "route": envelope.get("route"),
     }
+    # The envelope digest already covers this snapshot. Preserve its revision outside
+    # the payload so a re-import retains the original publication ID and send history.
+    policy = envelope.get("policy_decision")
+    if binding.platform == "facebook_page" and isinstance(policy, dict) and policy.get("action") == payload.action:
+        provenance["policy_sha256"] = canonical_digest(policy)
     # Kept beside the row, outside every digest: a media issuer re-checks it before signing (rights.py).
     rights = normalize_rights_evidence(envelope.get("rights_evidence"))
     if rights is not None:

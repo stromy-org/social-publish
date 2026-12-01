@@ -210,7 +210,8 @@ class DispatchService:
             if record.state == "unknown":
                 await self._reconcile_one(binding, adapter, record, moment, result)
             elif record.state == "scheduled":
-                await self._read_back_one(binding, adapter, record, moment, result)
+                if not await self._withdraw_if_required(binding, record, moment, result):
+                    await self._read_back_one(binding, adapter, record, moment, result)
 
         if not binding.publish_enabled:
             return result
@@ -430,7 +431,7 @@ class DispatchService:
             await self._event(publication_id, "already_visible", {"remote_id": record.remote_id})
             return "already_visible"
         if withdrawn:
-            await self._safe(record, "scheduled", {"state": "cancelled"}, "cancelled")
+            await self._safe(record, "scheduled", {"state": "cancelled", "failure_code": None}, "cancelled")
             return "cancelled"
         await self._safe(record, "scheduled", {"failure_code": "cancel_failed"}, "cancel_failed")
         return "cancel_failed"
@@ -546,6 +547,46 @@ class DispatchService:
         result.failures.append(
             {"publication_id": record.publication_id, "code": "unknown_outcome", "reason": verdict.reason}
         )
+
+    async def _withdraw_if_required(
+        self, binding: SocialBinding, record: SocialRecord, now: datetime, result: SocialTick
+    ) -> bool:
+        """A policy withdrawal remains pending until remote absence is confirmed."""
+        if binding.platform != "facebook_page" or self._policy_gate is None:
+            return False
+        if record.failure_code not in {"cancel_failed", "policy_withdrawal_pending"}:
+            try:
+                await self._policy_gate(binding, record, now)
+            except Refused as exc:
+                if exc.code not in {
+                    "policy_frozen", "policy_missing", "policy_revised", "policy_expired",
+                    "policy_action_not_cleared", "policy_slot_beyond_validity",
+                }:
+                    # An unverifiable legacy snapshot needs attention. Keep reading it back.
+                    result.failed += 1
+                    result.failures.append({"publication_id": record.publication_id, "code": exc.code})
+                    return False
+            else:
+                return False
+            # Persist the decision before touching Graph. A later policy change or
+            # process restart must not clear an unconfirmed withdrawal.
+            try:
+                await self._store.compare_and_set(
+                    record.publication_id, expected_state="scheduled", expected_attempt_token=None,
+                    updates={"failure_code": "policy_withdrawal_pending"},
+                )
+            except StoreConflict:
+                return True
+        try:
+            outcome = await self.cancel(binding, record.publication_id, now=now)
+        except SocialPublishError as exc:
+            outcome = exc.code
+        if outcome == "cancelled":
+            result.cancelled += 1
+        else:
+            result.failed += 1
+            result.failures.append({"publication_id": record.publication_id, "code": outcome})
+        return True
 
     async def _read_back_one(
         self, binding: SocialBinding, adapter: SocialAdapter, record: SocialRecord, now: datetime, result: SocialTick

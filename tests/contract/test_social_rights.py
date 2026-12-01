@@ -63,7 +63,7 @@ async def imported(vector: dict[str, Any], binding: Any) -> Any:
     return store, outcome.record
 
 
-async def test_keeping_rights_changes_no_digest_and_adds_exactly_one_origin_key() -> None:
+async def test_keeping_rights_preserves_digests_and_signed_policy_provenance() -> None:
     for name, vector, binding in (("fb", FB, FB_BINDING), ("ig", IG_API, IG_BINDING)):
         store, rec = await imported(vector, binding)
         assert (rec.publication_id, rec.payload_digest) == PINNED[name][:2]
@@ -73,15 +73,17 @@ async def test_keeping_rights_changes_no_digest_and_adds_exactly_one_origin_key(
         assert rec.origin is not None and rec.origin["envelope_sha256"] == vector["envelope_sha256"]
         assert "rights_evidence" not in rec.payload  # never part of what is digested or sent
     _, fb = await imported(FB, FB_BINDING)
-    assert fb.origin == {**OLD_FB_ORIGIN, "rights_evidence": FB["envelope"]["rights_evidence"]}
+    assert fb.origin == {**OLD_FB_ORIGIN, "policy_sha256": canonical_digest(FB["envelope"]["policy_decision"]),
+                         "rights_evidence": FB["envelope"]["rights_evidence"]}
 
 
-async def test_an_envelope_without_rights_imports_with_the_old_origin_unchanged() -> None:
+async def test_an_envelope_without_rights_still_retains_signed_policy() -> None:
     envelope = copy.deepcopy(FB["envelope"])
     del envelope["rights_evidence"]
     store = InMemorySocialStore()
     outcome = await do_import(store, sign(envelope), caption=FB["inputs"]["post"]["caption"])
-    assert outcome.record.origin == {**OLD_FB_ORIGIN, "envelope_sha256": canonical_digest(envelope)}
+    assert outcome.record.origin == {**OLD_FB_ORIGIN, "policy_sha256": canonical_digest(envelope["policy_decision"]),
+                                     "envelope_sha256": canonical_digest(envelope)}
     assert rights_evidence_of(outcome.record) is None
     assert rights_problems(outcome.record, now=IMPORT_AT)  # media with no retained evidence is refused
 

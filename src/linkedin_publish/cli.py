@@ -1782,6 +1782,11 @@ def meta_publish_due(binding_id: str, publication_id: str, actor: str, dsn: str,
     (an Instagram container still processing; the grant is unspent, re-run).
     """
     from social_publish import DispatchService, MetaGraphAdapter, OutcomeUnknown, SocialPublishError
+    from social_publish.facebook_policy import check_facebook_config
+
+    async def current_policy(binding: Any, record: Any, now: datetime) -> None:
+        if binding.platform == "facebook_page":
+            await asyncio.to_thread(check_facebook_config, os.environ.get("RUN_CONFIG"), binding, record, now)
 
     binding = asyncio.run(_load_meta_binding(dsn, binding_id))
 
@@ -1823,6 +1828,11 @@ def meta_publish_due(binding_id: str, publication_id: str, actor: str, dsn: str,
             f"expires {grant.expires_at.isoformat()}"
         )
     if dry_run:
+        try:
+            asyncio.run(current_policy(binding, record, datetime.now(timezone.utc)))
+        except SocialPublishError as exc:
+            click.echo(f"REFUSED  {publication_id}: {exc.code} — {exc.message}", err=True)
+            sys.exit(1)
         click.echo("dry run — nothing sent")
         return
     click.confirm(f"Send publication {publication_id} now, as {actor}?", abort=True)
@@ -1834,7 +1844,9 @@ def meta_publish_due(binding_id: str, publication_id: str, actor: str, dsn: str,
     async def _send() -> tuple[str | None, Any, Any]:
         async with _social_store(dsn) as store, _http_client() as http:
             adapter = MetaGraphAdapter(http, _Tokens(), media=_meta_signer())
-            service = DispatchService(store, {"meta_graph": adapter}, actor=actor, commissioning_actor=actor)
+            service = DispatchService(
+                store, {"meta_graph": adapter}, actor=actor, commissioning_actor=actor, policy_gate=current_policy
+            )
             try:
                 outcome = await service.dispatch_one(binding, publication_id)
             except SocialPublishError as exc:

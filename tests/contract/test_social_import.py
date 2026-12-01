@@ -194,6 +194,8 @@ async def test_importing_the_same_approval_twice_gives_a_single_owner() -> None:
     first = await do_import(store)
     second = await do_import(store)
 
+    assert first.record.origin is not None
+    assert first.record.origin["policy_sha256"] == canonical_digest(FB["envelope"]["policy_decision"])
     assert first.created and not second.created
     assert second.record.publication_id == first.record.publication_id
     rows = await store.all_for_binding(FB_BINDING.binding_id)
