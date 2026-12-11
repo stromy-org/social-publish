@@ -51,7 +51,7 @@ async def runtime(pool) -> AsyncIterator[Any]:  # noqa: ANN001
 
 
 async def do_import(runtime: Any, dec: Any = None, **kw: Any):  # noqa: ANN201
-    # The fixtures' clock is in the future; the database checks expiry against now().
+    # NOW is the database's clock (DATABASE_CLOCK); the database checks expiry against now().
     return await import_page_approval(
         PostgresSocialStore(runtime),
         kw.pop("binding", FB),
@@ -80,6 +80,7 @@ async def test_the_runtime_role_still_cannot_insert_a_publication_or_an_approval
             )
 
 
+@pytest.mark.database_clock
 async def test_the_runtime_role_imports_a_page_approval_once(runtime, pool) -> None:  # noqa: ANN001
     first = await do_import(runtime)
     again = await do_import(runtime)
@@ -96,6 +97,7 @@ async def test_the_runtime_role_imports_a_page_approval_once(runtime, pool) -> N
     assert json.loads(events[0]["detail"])["facade_seq"] == 1
 
 
+@pytest.mark.database_clock
 async def test_concurrent_imports_of_one_page_approval_give_one_owner(runtime, pool) -> None:  # noqa: ANN001
     results = await asyncio.gather(*(do_import(runtime) for _ in range(5)))
     assert len({r.record.publication_id for r in results}) == 1
@@ -103,6 +105,7 @@ async def test_concurrent_imports_of_one_page_approval_give_one_owner(runtime, p
     assert await pool.fetchval("SELECT count(*) FROM linkedin_publish.publications") == 1
 
 
+@pytest.mark.database_clock
 async def test_a_newer_sequence_supersedes_a_pending_row_and_an_older_one_is_refused(runtime, pool) -> None:  # noqa: ANN001
     first = await do_import(runtime)
     caption = "Fixture news: the season starts Sunday."
@@ -213,6 +216,7 @@ async def test_the_cursor_moves_forward_only(runtime) -> None:  # noqa: ANN001
             await connection.execute("UPDATE linkedin_publish.page_import_cursors SET after_seq = 1")
 
 
+@pytest.mark.database_clock
 async def test_the_walk_reads_the_feed_function_and_imports_as_the_runtime_role(runtime, pool) -> None:  # noqa: ANN001
     """The facade's function is stubbed here with its contract; its own suite proves its body."""
     decisions = [decision(page_record(envelope(post_id=f"post{i:08d}")), seq=i) for i in (3, 7)]
