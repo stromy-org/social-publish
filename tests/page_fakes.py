@@ -31,7 +31,10 @@ INSTANCE: dict[str, Any] = {
     "approvers": [{"name": APPROVER}],
 }
 CAPTION = "Fixture news: the season starts Saturday."
-SLOT = NOW + timedelta(hours=6)
+#: How far ahead of the clock the default slot sits. Defaults are read at call time, so a
+#: test that moves `NOW`/`SLOT` (the integration tier, onto the database clock) moves them.
+SLOT_AHEAD = timedelta(hours=6)
+SLOT = NOW + SLOT_AHEAD
 
 
 def _b64url(data: bytes) -> str:
@@ -91,7 +94,7 @@ def envelope(
     *,
     post_id: str = "0123456789ab",
     caption: str = CAPTION,
-    slot: datetime = SLOT,
+    slot: datetime | None = None,
     expires: datetime | None = None,
     account_id: str = "fb-main",
     native: str = PAGE,
@@ -100,6 +103,7 @@ def envelope(
     route: str = "graph_native_schedule",
     media: list[str] | None = None,
 ) -> dict[str, Any]:
+    slot = SLOT if slot is None else slot
     raw = caption.encode("utf-8")
     return {
         "binding_id": f"fixture-brand/{account_id}",
@@ -145,11 +149,12 @@ def page_record(
     sequence: int = 1,
     supersedes: str | None = None,
     actor: str = APPROVER,
-    approved_at: datetime = NOW - timedelta(minutes=5),
+    approved_at: datetime | None = None,
     **attestation: Any,
 ) -> dict[str, Any]:
     """A record exactly as `social_review.sign_record` builds one."""
     env = copy.deepcopy(env) if env is not None else envelope()
+    approved_at = NOW - timedelta(minutes=5) if approved_at is None else approved_at
     att: dict[str, Any] = {
         "kind": "approve",
         "envelope_sha256": canonical_digest(env),

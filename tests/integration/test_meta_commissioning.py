@@ -60,6 +60,7 @@ def evidence(*, never: bool = True, version: str = "v1"):  # noqa: ANN201
     return parse_debug_token({"data": data}, credential_version=version, observed_at=NOW, expected_app_id="app-organic")
 
 
+@pytest.mark.database_clock
 async def test_a_populated_0006_ledger_upgrades_and_both_readers_still_read_it(pool, monkeypatch) -> None:  # noqa: ANN001
     from linkedin_publish import postgres as pg
     from social_publish.errors import StoreConflict

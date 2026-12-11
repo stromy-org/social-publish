@@ -175,6 +175,7 @@ async def assert_linkedin_intact(conn, before: dict[str, object]) -> None:  # no
     assert approval is not None and approval.payload_digest == hashlib.sha256(b"pub-3").hexdigest()
 
 
+@pytest.mark.database_clock
 @pytest.mark.parametrize("start", ["0004_roles_read_schema_version", "0005_token_health"], ids=["v0.4.2", "v0.7.0"])
 async def test_a_populated_ledger_upgrades_and_old_readers_still_read_it(pool, monkeypatch, start: str) -> None:  # noqa: ANN001
     from linkedin_publish import postgres as pg
@@ -203,6 +204,7 @@ async def test_a_populated_ledger_upgrades_and_old_readers_still_read_it(pool, m
                 await conn.execute("RESET ROLE")
 
 
+@pytest.mark.database_clock
 async def test_a_failed_0006_rolls_back_whole_and_a_retry_applies(pool, monkeypatch) -> None:  # noqa: ANN001
     """A row the new rules refuse stops the migration with 0005 intact; fixing it lets it apply."""
     from linkedin_publish import postgres as pg
@@ -342,6 +344,7 @@ async def test_meta_rows_keep_their_own_locators_and_states(pool) -> None:  # no
             await pool.execute(PUB_SQL, pub, binding_id, state, *window, platform, urn, remote)
 
 
+@pytest.mark.database_clock
 async def test_the_job_role_still_cannot_insert_an_approval_or_use_a_grant(pool) -> None:  # noqa: ANN001
     await _linkedin_binding(pool)
     await pool.execute(PUB_SQL, "p1", "bind-li", "pending", NOW, NOW + timedelta(hours=1), "linkedin", None, None)
