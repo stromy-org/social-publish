@@ -32,6 +32,7 @@ POST = "urn:li:share:7532062215332614145"
 DRAFT = '{"author_urn": "urn:li:person:x", "commentary": "Intelligence, orchestrated."}'
 
 
+@pytest.mark.database_clock
 async def test_0008_ships_after_0007_and_a_populated_0007_ledger_upgrades(pool, monkeypatch) -> None:  # noqa: ANN001
     from linkedin_publish import postgres as pg
 
