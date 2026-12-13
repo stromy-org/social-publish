@@ -17,7 +17,7 @@ suites:
     paths: ["tests/contract/**"]
     source_inputs: ["src/**", "pyproject.toml", "uv.lock"]
     required: true
-    minimum_executed: 368
+    minimum_executed: 455
     execution_step: contract
   - id: postgres
     owner: stromy-org/social-publish
@@ -26,5 +26,5 @@ suites:
     paths: ["tests/integration/**"]
     source_inputs: ["src/**", "tests/**", "pyproject.toml", "uv.lock"]
     required: true
-    minimum_executed: 56
+    minimum_executed: 97
     execution_step: tests
