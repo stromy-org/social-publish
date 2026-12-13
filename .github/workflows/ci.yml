@@ -100,12 +100,12 @@ jobs:
       - name: Unit tests
         run: |
           rm -f .unit-junit.xml
-          uv run pytest tests/unit --junitxml=.unit-junit.xml
+          uv run pytest tests/unit -v --junitxml=.unit-junit.xml
           uv run --no-project --python 3.12 --with pyyaml --with jsonschema python scripts/ci/suite_execution.py --step tests --suite unit --report .unit-junit.xml --returncode 0
       - name: Contract tests
         run: |
           rm -f .contract-junit.xml
-          uv run pytest tests/contract --junitxml=.contract-junit.xml
+          uv run pytest tests/contract -v --junitxml=.contract-junit.xml
           uv run --no-project --python 3.12 --with pyyaml --with jsonschema python scripts/ci/suite_execution.py --step contract --suite contract --report .contract-junit.xml --returncode 0
       - name: Integration tests
         env:
