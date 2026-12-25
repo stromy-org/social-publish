@@ -13,11 +13,11 @@ depends_on_internal_libs: false
 description: Official LinkedIn publishing client and durable, approval-gated publication
     service
 github_owner: stromy-org
-github_repo: linkedin-publish
+github_repo: social-publish
 has_cli: true
 module_slug: linkedin_publish
 optional_extras: postgres
-package_slug: linkedin-publish
+package_slug: social-publish
 project_name: LinkedIn Publish
 python_version: '3.12'
 surface_class: full
