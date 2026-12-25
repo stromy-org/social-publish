@@ -5,7 +5,7 @@ description: "Maintain LinkedIn Publish — bump version, cut a release, refresh
 
 # python-library-maintain — LinkedIn Publish
 
-In-satellite maintainer skill for the **linkedin-publish** library. This skill is shipped by the `python-library-template` Copier template — the same content lives in every Python-library satellite.
+In-satellite maintainer skill for the **social-publish** library. This skill is shipped by the `python-library-template` Copier template — the same content lives in every Python-library satellite.
 
 ## When to use
 
@@ -21,7 +21,7 @@ In-satellite maintainer skill for the **linkedin-publish** library. This skill i
 ## Repo layout (recap)
 
 ```
-linkedin-publish/
+social-publish/
 ├── AGENTS.md                       # Source of truth — CLAUDE.md + copilot are generated
 ├── pyproject.toml                  # hatchling, ruff, pyright, pytest
 ├── src/linkedin_publish/
